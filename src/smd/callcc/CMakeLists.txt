@@ -14,23 +14,18 @@ if(CALLCC_ENABLE_TESTING)
         PRIVATE callcc.callcc Catch2::Catch2WithMain
     )
 
-    # Completion-signature template expansion blows up symbol tables; use a
-    # high-concurrency linker if one is available.
-    if(NOT MSVC)
-        foreach(_fw_linker mold lld)
-            if(NOT _fw_linker_found)
-                find_program(_fw_linker_path NAMES "${_fw_linker}")
-                if(_fw_linker_path)
-                    string(TOUPPER "${_fw_linker}" _fw_linker_upper)
-                    set_target_properties(
-                        call_cc_test
-                        PROPERTIES LINKER_TYPE "${_fw_linker_upper}"
-                    )
-                    message(STATUS "call_cc_test: using ${_fw_linker} linker")
-                    set(_fw_linker_found TRUE)
-                endif()
-            endif()
-        endforeach()
+    # Completion-signature templates produce large symbol tables. Prefer LLD
+    # when the compiler driver can use it.
+    if(NOT MSVC AND NOT CMAKE_LINKER_TYPE AND CMAKE_CXX_USING_LINKER_LLD)
+        include(CheckLinkerFlag)
+        check_linker_flag(
+            CXX
+            "${CMAKE_CXX_USING_LINKER_LLD}"
+            CALLCC_CAN_LINK_WITH_LLD
+        )
+        if(CALLCC_CAN_LINK_WITH_LLD)
+            set_property(TARGET call_cc_test PROPERTY LINKER_TYPE LLD)
+        endif()
     endif()
 
     catch_discover_tests(call_cc_test)
