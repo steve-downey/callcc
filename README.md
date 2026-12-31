@@ -36,16 +36,59 @@ the code was checked against. Read it as background, not gospel.
   invoking the escape is the `throw`.
 - **Multi-level break**: jump straight out of a deeply nested composition,
   skipping every intervening stage.
-- In languages with *re-invocable* continuations, also generators, coroutines,
-  and backtracking search — see *Limits* below for what this implementation
-  does and does not give you.
+- **Loops and retry**: jump back into the continuation and run it again.
+  This takes the two-argument form, for the reason in the next section.
+
+## Which continuation
+
+Haskell defines `callCC` for `ContT r m a`, which is `(a -> m r) -> m r`:
+
+```haskell
+callCC f = ContT $ \c -> runContT (f (\x -> ContT $ \_ -> c x)) c
+```
+
+`c` is the continuation of the whole block.
+`k x` discards its own continuation, the `\_`, and calls `c` in its place.
+`c` is an ordinary function, so `k` can be kept and called again, and each call runs the rest of the computation again.
+Haskell's `callCC` is multi-shot.
+What separates it from Scheme's `call/cc` is that `c` is delimited: it is the rest of the computation up to `runContT`, it returns, and `r` is the type of what it returns.
+
+A sender expression has two things that can stand for `c`, and `call_cc` has a form for each.
+
+**The receiver: `smd::call_cc<V>(body)`.**
+Read `start(connect(m, c))` as `runContT m c`.
+A receiver is completed exactly once, so it is a continuation that has to be used linearly, and this form is `callCC` with `c` used that way.
+`k(x)` can only escape, and only once.
+It also cannot drop its local continuation the way Haskell does, because that continuation is a receiver inside a started operation, and a started operation has to complete.
+The escape completes its local receiver with `set_stopped`, the rest of the body is asked to stop, and the block delivers `x` when the body has drained.
+
+**The function given to `let_value`: `smd::call_cc<V>(body, rest)`.**
+In `m | let_value(rest)`, `rest` is a function from a value to a sender, and a function can be called again.
+This form is `callCC body >>= rest`, with `k` also passed to `rest`, which is how a Haskell program reaches `k` once the block has returned.
+`body(k)` runs first, its value or the value of an escape goes to `rest(k, x)`, and the block completes as that sender does.
+`k` is still abortive.
+An escape stops and drains whatever is running, and then `rest(k, x)` is connected as a new operation state in the storage the old one occupied.
+Every `rest(k, x)` has the same type, so a re-entered continuation replaces the one before it, and a loop allocates nothing.
+
+| | `call_cc<V>(body)` | `call_cc<V>(body, rest)` |
+|---|---|---|
+| The continuation is | the receiver | `rest`, a function returning a sender |
+| `k` can be started | once | any number of times, from `body` or from `rest` |
+| An escape with `x` | delivers `x` to the receiver | runs `rest(k, x)` as a new operation state |
+| The block completes with | `x`, or what `body` completes with | what `rest` completes with |
+
+The test drivers name the Haskell equation each test checks.
+`cont.test.hpp` transcribes `ContT` over senders as a test oracle, and where it can express the program the tests run both and compare.
 
 ## What this implementation does
 
 `smd::call_cc<ValueType>(f)` returns a sender. `f` is invoked with an **escape
 factory**; calling `escape(v)` yields a sender that, when started anywhere in
 your graph, performs the early exit and makes the whole `call_cc` block complete
-with `v`. Concretely it:
+with `v`.
+`escape.when(cond, v)` is Haskell's `when cond (escape v)`: it escapes if `cond` holds, and otherwise completes with no value so the pipeline carries on.
+`smd::call_cc<ValueType>(f, rest)` is the re-entrant form described above.
+Concretely it:
 
 - is built **directly on `beman::execution`** and keeps its internals in the
   ADL-isolated `smd::callcc_detail`;
@@ -64,16 +107,29 @@ with `v`. Concretely it:
 
 ## Limits
 
-- **One-shot escape.** The captured continuation is single-use: it is a sender
-  you connect and start once, not a value you can store and re-invoke later.
-  Constructs that need *multi-shot* continuations — generators, coroutine
-  resumption, backtracking — are therefore **not** supported.
-- **The escape lives on the stopped channel.** An escape sender completes
-  `set_stopped()` and delivers its value out-of-band, so a bare `escape(v)` is
-  **not** a valid `when_all` child (beman's `when_all` requires each child to
-  have exactly one value completion). Express a *conditional* escape on the
-  value/error/stopped channels — e.g. an `ex::let_error`/`ex::let_stopped`
-  handler that escapes — rather than as two divergent `let_value` return types.
+- **`escape` belongs to its block.**
+  It points into the block's operation state and must not outlive it.
+  Starting an escape after the block has completed is a hardened precondition violation: a contract assertion where the compiler has C++26 contracts, and a call to `std::terminate` elsewhere.
+  With the one-argument form the block has completed when its body has, so that form cannot re-enter.
+- **One escape per shot.**
+  The first escape started while a body or a `rest` is running wins, and later ones are ignored.
+- **One continuation at a time.**
+  The two-argument form re-enters the continuation.
+  It does not run it from two places at once: `when_all(escape(1), escape(2))` is one escape and one ignored, and never two runs of `rest`.
+- **The escape lives on the stopped channel.**
+  An escape sender completes `set_stopped()` and its value is delivered afterwards.
+  Code that handles stopped, such as `ex::upon_stopped`, therefore runs while the abandoned work unwinds, as a `finally` would.
+  It cannot change where the escape goes or what it carries.
+  In Haskell `escape v` has every result type, so it fits either arm of a conditional.
+  Here a bare `escape(v)` has no value completion at all, so it is not a valid `when_all` child (beman's `when_all` requires each child to have exactly one value completion) and cannot be one of two `let_value` return types.
+  Use `escape.when(cond, v)` for those.
+- **Synchronous shots nest on the stack.**
+  The next shot is started from inside the completion of the one it replaces, and all of the block's state is in its operation state.
+  A `rest` that completes inside its own `start()` therefore starts its successor further down the same stack.
+  A long loop of those needs a scheduler in `rest`, so that each shot completes from the scheduler.
+- **A stop request ends re-entry.**
+  Once the outer receiver's stop token has been triggered, an escape in the two-argument form completes the block with `set_stopped` and does not start `rest` again.
+  An error or a stopped completion from `body` also bypasses `rest`, as with `let_value`.
 - **`ValueType` is explicit** (`call_cc<int>(...)`): the escape factory's
   signature must be known before `f` runs.
 - **Cancellation is cooperative.** Abandoned work is asked to stop via stop
@@ -84,20 +140,23 @@ with `v`. Concretely it:
 
 ## Examples
 
-Three runnable demonstrations live in [`src/examples/`](./src/examples), each a
+Four runnable demonstrations live in [`src/examples/`](./src/examples), each a
 classic use of callCC. Build them with `make TOOLCHAIN=gcc-16` (or your
 toolchain of choice) and run the binaries from the build tree.
 
 - **`callcc_early_return.cpp` — early return.** Reaches the escape half-way
   through a pipeline and jumps straight out; the trailing stages never run. A
   second graph that does not take the escape runs to completion, for contrast.
-- **`callcc_exception.cpp` — exception-like non-local exit.** A stage throws on
-  bad input; an `ex::let_error` handler is the `catch` and escapes with a
-  recovery value. Good input flows through the value channel untouched — a
-  conditional escape expressed across completion channels.
+- **`callcc_exception.cpp` — exception-like non-local exit.**
+  The escape is taken conditionally, shown two ways.
+  `raise.when(n < 0, -1)` is the Haskell `when`.
+  In the second version a stage throws on bad input, and an `ex::let_error` handler is the `catch` and escapes with a recovery value.
 - **`callcc_deep_escape.cpp` — escape from deep nesting.** Escapes from the
   innermost of three nested `let_value` levels straight back to the boundary,
   bypassing both outer trailing stages (verified with side-effect flags).
+- **`callcc_reentry.cpp` — re-entering the continuation.**
+  A counting loop written as a jump back into the continuation, and a retry whose failure handler jumps back with the next attempt number.
+  Both use `call_cc<int>(body, rest)`.
 
 ## Project scaffolding
 
