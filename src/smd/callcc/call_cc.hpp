@@ -1,9 +1,36 @@
 // call_cc.hpp                                                        -*-C++-*-
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
-// A C++26 std::execution sender adaptor implementing the semantics of
-// Haskell's callCC (call-with-current-continuation), built directly on
+// A C++26 std::execution sender adaptor implementing the one-shot fragment
+// of Haskell's callCC (call-with-current-continuation), built directly on
 // beman::execution.
+//
+// The model. Haskell defines, for ContT r m a = (a -> m r) -> m r,
+//
+//     callCC f = ContT $ \c -> runContT (f (\x -> ContT $ \_ -> c x)) c
+//
+// Read a sender as a ContT computation and a receiver as its continuation
+// c, so that runContT m c is start(connect(m, c)). A receiver is a linear
+// continuation: exactly one completion is called on it, exactly once. A
+// Haskell continuation is an ordinary function and may be called any number
+// of times. call_cc is therefore callCC with c used linearly:
+//
+//   - k(x) is the escape sender. Starting it sends x to c and abandons the
+//     local continuation, the `\_ ->` above. Haskell drops an abandoned
+//     continuation for the collector to find. A started operation cannot be
+//     dropped, so the local receiver is completed with set_stopped, the rest
+//     of the body is asked to stop, and c receives x once the body has
+//     drained.
+//   - c is completed exactly once, by the first escape or else by the body's
+//     own completion.
+//   - k has the dynamic extent of the block's operation. Starting an escape
+//     after the body has completed is outside the model: in Haskell it would
+//     run c a second time, and a receiver cannot be completed twice. The
+//     precondition of k(x) is that the block's operation has been started
+//     and its body has not yet completed.
+//
+// Within that fragment the callCC equations hold as written, and the test
+// driver checks them.
 #ifndef INCLUDED_SMD_CALLCC_CALL_CC
 #define INCLUDED_SMD_CALLCC_CALL_CC
 
@@ -299,9 +326,10 @@ struct call_cc_sender {
 
 // ---------------------------------------------------------------------------
 // call_cc<ValueType>(f) — the sender factory. `f` is invoked with an escape
-// factory; calling that factory with a ValueType produces an escape sender
-// which, when started, performs the early exit. ValueType is explicit because
-// the escape factory's signature must be known before `f` is invoked.
+// factory `k`; `k(x)` produces an escape sender which, when started, performs
+// the early exit. ValueType is explicit because the escape factory's signature
+// must be known before `f` is invoked. Each connect of the returned sender is
+// an independent block with its own continuation.
 // ---------------------------------------------------------------------------
 template <class ValueType, class F>
 auto call_cc(F func) -> callcc_detail::call_cc_sender<F, ValueType> {

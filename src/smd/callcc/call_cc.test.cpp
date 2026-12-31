@@ -289,3 +289,103 @@ TEST_CASE("call_cc escape waits for the inner op to drain before completing oute
     REQUIRE(out.has_value());
     REQUIRE(*out == 123);
 }
+
+// --- The callCC equations, for the one-shot fragment. Each test names the
+// Haskell equation it checks, with `just` for return, `let_value` for >>=,
+// and `sync_wait` for runContT at the outermost continuation.
+
+TEST_CASE("law: callCC (\\_ -> m) = m, on every channel", "[callcc][law]") {
+    SECTION("value") {
+        auto work = smd::call_cc<int>([](auto /*k*/) { return ex::just(42); });
+        auto [v] = ex::sync_wait(std::move(work)).value();
+        REQUIRE(v == 42);
+    }
+    SECTION("stopped") {
+        auto work =
+            smd::call_cc<int>([](auto /*k*/) { return ex::just_stopped(); });
+        REQUIRE_FALSE(ex::sync_wait(std::move(work)).has_value());
+    }
+}
+
+TEST_CASE("law: callCC (\\k -> k x >>= g) = return x", "[callcc][law]") {
+    bool g_ran = false;
+    auto work = smd::call_cc<int>([&](auto k) {
+        return k(7) | ex::let_value([&] {
+                   g_ran = true;
+                   return ex::just(0);
+               });
+    });
+    auto [v] = ex::sync_wait(std::move(work)).value();
+    REQUIRE(v == 7);
+    REQUIRE_FALSE(g_ran); // the local continuation was abandoned
+}
+
+TEST_CASE("law: callCC (\\k -> m >>= k) = m", "[callcc][law]") {
+    auto work = smd::call_cc<int>([](auto k) {
+        return ex::just(20) | ex::then([](int x) { return x + 1; }) |
+               ex::let_value([k](int x) { return k(x); });
+    });
+    auto [v] = ex::sync_wait(std::move(work)).value();
+    REQUIRE(v == 21);
+}
+
+TEST_CASE("law: an outer k abandons every block inside it", "[callcc][law]") {
+    // callCC (\k1 -> callCC (\_ -> k1 5) >>= g) = return 5
+    bool g_ran = false;
+    auto work = smd::call_cc<int>([&](auto k1) {
+        return smd::call_cc<int>([k1](auto /*k2*/) { return k1(5); }) |
+               ex::then([&](int x) {
+                   g_ran = true;
+                   return x + 1;
+               });
+    });
+    auto [v] = ex::sync_wait(std::move(work)).value();
+    REQUIRE(v == 5);
+    REQUIRE_FALSE(g_ran);
+}
+
+TEST_CASE("law: an inner k returns only from its own block", "[callcc][law]") {
+    // callCC (\_ -> callCC (\k2 -> k2 5) >>= g) = g 5
+    auto work = smd::call_cc<int>([](auto /*k1*/) {
+        return smd::call_cc<int>([](auto k2) { return k2(5); }) |
+               ex::then([](int x) { return x + 1; });
+    });
+    auto [v] = ex::sync_wait(std::move(work)).value();
+    REQUIRE(v == 6);
+}
+
+TEST_CASE("the continuation is used once: the first escape wins",
+          "[callcc][law]") {
+    // A stopped handler runs while the body unwinds. It can neither replace
+    // the escaped value nor escape a second time.
+    SECTION("a stopped handler cannot replace the escaped value") {
+        auto work = smd::call_cc<int>(
+            [](auto k) { return k(1) | ex::upon_stopped([] { return 2; }); });
+        auto [v] = ex::sync_wait(std::move(work)).value();
+        REQUIRE(v == 1);
+    }
+    SECTION("a second escape is ignored") {
+        auto work = smd::call_cc<int>([](auto k) {
+            return k(1) | ex::let_stopped([k] { return k(2); });
+        });
+        auto [v] = ex::sync_wait(std::move(work)).value();
+        REQUIRE(v == 1);
+    }
+}
+
+TEST_CASE("each connect of a call_cc sender is an independent block",
+          "[callcc][multishot]") {
+    // A ContT value can be run more than once. So can the sender: every
+    // connect makes a new operation state with its own continuation.
+    int bodies = 0;
+    auto work = smd::call_cc<int>([&](auto k) {
+        ++bodies;
+        return k(bodies);
+    });
+    auto again = work;
+    auto [a] = ex::sync_wait(work).value();
+    auto [b] = ex::sync_wait(std::move(again)).value();
+    REQUIRE(a == 1);
+    REQUIRE(b == 2);
+    REQUIRE(bodies == 2);
+}
