@@ -802,6 +802,166 @@ TEST_CASE("re-entry from shots that complete on another thread",
     REQUIRE(entries == 101);
 }
 
+// --- Scheduler affinity. An escape started on another execution agent moves
+// the rest of the computation there. ex::affine brings it back to the
+// scheduler the block was started on, which for sync_wait is its run loop on
+// the calling thread.
+namespace {
+// The vendored run_loop scheduler has a schedule() that is not const, and the
+// vendored ex::affine calls it on a const scheduler. beman.execution has
+// since made it const. Until the vendored copy catches up, the tests hand
+// affine the same scheduler behind a const schedule().
+template <class Scheduler>
+struct const_schedule {
+    using scheduler_concept = ex::scheduler_tag;
+
+    mutable Scheduler sched;
+
+    auto schedule() const noexcept { return sched.schedule(); }
+    auto operator==(const const_schedule &) const -> bool = default;
+};
+
+template <ex::sender Sender>
+auto from_start_scheduler(Sender sndr) {
+    return ex::read_env(ex::get_start_scheduler) |
+           ex::let_value([sndr = std::move(sndr)](auto sched) mutable {
+               return ex::write_env(
+                   std::move(sndr),
+                   ex::prop{ex::get_start_scheduler, const_schedule{sched}});
+           });
+}
+} // namespace
+
+TEST_CASE("affine: a one-shot block completes where it was started",
+          "[callcc][affine]") {
+    ex::run_loop loop;
+    std::thread worker{[&] { loop.run(); }};
+    const auto here = std::this_thread::get_id();
+
+    auto block = [&] {
+        return smd::call_cc<int>([&](auto k) {
+            return ex::schedule(loop.get_scheduler()) |
+                   ex::let_value([k] { return k(7); });
+        });
+    };
+
+    std::thread::id plain;
+    auto [a] = ex::sync_wait(block() | ex::then([&](int v) {
+                                 plain = std::this_thread::get_id();
+                                 return v;
+                             }))
+                   .value();
+
+    std::thread::id affine;
+    auto [b] = ex::sync_wait(from_start_scheduler(
+                                 block() | ex::affine() | ex::then([&](int v) {
+                                     affine = std::this_thread::get_id();
+                                     return v;
+                                 })))
+                   .value();
+
+    loop.finish();
+    worker.join();
+    REQUIRE(a == 7);
+    REQUIRE(b == 7);
+    REQUIRE(plain != here);
+    REQUIRE(affine == here);
+}
+
+TEST_CASE("affine: every shot of a re-entrant block starts where the block "
+          "was started",
+          "[callcc][affine][reentrant]") {
+    ex::run_loop loop;
+    std::thread worker{[&] { loop.run(); }};
+    const auto here = std::this_thread::get_id();
+
+    // rest is called where its shot is about to be started. Every shot hops
+    // to the worker and escapes from there.
+    auto block = [&](std::vector<std::thread::id> &entered) {
+        return smd::call_cc<int>(
+            [&](auto k) {
+                return ex::schedule(loop.get_scheduler()) |
+                       ex::let_value([k] { return k.when(true, 0); }) |
+                       ex::then([] { return -1; });
+            },
+            [&](auto k, int n) {
+                entered.push_back(std::this_thread::get_id());
+                return ex::schedule(loop.get_scheduler()) |
+                       ex::let_value([k, n] {
+                           return k.when(n < 3, n + 1) |
+                                  ex::then([n] { return n; });
+                       });
+            });
+    };
+
+    std::vector<std::thread::id> plain;
+    std::thread::id plain_end;
+    auto [a] = ex::sync_wait(block(plain) | ex::then([&](int v) {
+                                 plain_end = std::this_thread::get_id();
+                                 return v;
+                             }))
+                   .value();
+
+    std::vector<std::thread::id> affine;
+    std::thread::id affine_end;
+    auto [b] =
+        ex::sync_wait(from_start_scheduler(
+                          block(affine) | ex::affine() | ex::then([&](int v) {
+                              affine_end = std::this_thread::get_id();
+                              return v;
+                          })))
+            .value();
+
+    loop.finish();
+    worker.join();
+    REQUIRE(a == 3);
+    REQUIRE(b == 3);
+    REQUIRE(plain.size() == 4);
+    REQUIRE(affine.size() == 4);
+    for (auto id : plain) {
+        REQUIRE(id != here);
+    }
+    REQUIRE(plain_end != here);
+    for (auto id : affine) {
+        REQUIRE(id == here);
+    }
+    REQUIRE(affine_end == here);
+}
+
+TEST_CASE("affine: a long loop of escapes needs no hop in rest",
+          "[callcc][affine][reentrant]") {
+    // An escape is not marked as completing where it started, so under
+    // affine each re-entry goes through the scheduler and the next shot is
+    // started from the run loop, at the same depth every time.
+    constexpr long shots = 100000;
+    auto work = smd::call_cc<long>([](auto /*k*/) { return ex::just(0L); },
+                                   [](auto k, long n) {
+                                       return k.when(n < shots, n + 1) |
+                                              ex::then([n] { return n; });
+                                   }) |
+                ex::affine();
+    auto [r] = ex::sync_wait(from_start_scheduler(std::move(work))).value();
+    REQUIRE(r == shots);
+}
+
+TEST_CASE("affine: affining a block twice is affining it once",
+          "[callcc][affine]") {
+    auto one_shot = smd::call_cc<int>([](auto k) { return k(1); });
+    static_assert(std::same_as<decltype(one_shot.affine()),
+                               decltype(one_shot.affine().affine())>);
+
+    auto reentrant =
+        smd::call_cc<int>([](auto /*k*/) { return ex::just(1); },
+                          [](auto /*k*/, int n) { return ex::just(n); });
+    static_assert(std::same_as<decltype(reentrant.affine()),
+                               decltype(reentrant.affine().affine())>);
+
+    auto [r] = ex::sync_wait(from_start_scheduler(std::move(reentrant) |
+                                                  ex::affine() | ex::affine()))
+                   .value();
+    REQUIRE(r == 1);
+}
+
 // --- A late escape. The escape factory is carried out of the block and
 // started after the body has completed. In Haskell this re-enters the
 // continuation. Here the continuation is a receiver that has already been

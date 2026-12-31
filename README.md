@@ -105,6 +105,31 @@ Concretely it:
 - allocates nothing on the heap (the shared state lives by value in the
   operation state).
 
+## Scheduler affinity
+
+A block completes wherever its body finishes draining.
+An escape started on another execution agent therefore moves everything after the block to that agent.
+In the two-argument form it moves every later `rest` there as well, because a shot is started where the shot before it completed.
+
+`ex::affine` adapts a sender to complete on the scheduler it was started on, the one the receiver's environment reports through `get_start_scheduler`.
+Both forms of `call_cc` customize it:
+
+```cpp
+smd::call_cc<int>(body, rest) | ex::affine()
+```
+
+A block completes where its last shot does, so the affined block is the same block with every shot affined: the body, and each `rest`.
+Each shot then completes on the start scheduler, so the next one is started there, and the block completes there.
+A shot known to complete where it started, such as `just(x) | then(f)`, is not rescheduled.
+
+An escape is not marked that way, on purpose.
+Under `affine` every re-entry goes through the scheduler, so a loop of escapes runs at one stack depth unless that scheduler is `inline_scheduler`.
+The scheduler comes from the environment and the hop is a `continues_on`, so nothing here is hidden from the sender model.
+
+With the vendored `beman.execution`, `ex::affine` does not compile against `sync_wait`'s run loop when it has to reschedule, because that scheduler's `schedule()` is not `const`.
+Upstream has since made it `const`.
+The tests work around it with a wrapper scheduler until the vendored copy is updated.
+
 ## Limits
 
 - **`escape` belongs to its block.**
@@ -126,7 +151,7 @@ Concretely it:
 - **Synchronous shots nest on the stack.**
   The next shot is started from inside the completion of the one it replaces, and all of the block's state is in its operation state.
   A `rest` that completes inside its own `start()` therefore starts its successor further down the same stack.
-  A long loop of those needs a scheduler in `rest`, so that each shot completes from the scheduler.
+  A long loop of those needs a scheduler, so that each shot completes from it: `ex::affine` on the block, or a hop written in `rest`.
 - **A stop request ends re-entry.**
   Once the outer receiver's stop token has been triggered, an escape in the two-argument form completes the block with `set_stopped` and does not start `rest` again.
   An error or a stopped completion from `body` also bypasses `rest`, as with `let_value`.

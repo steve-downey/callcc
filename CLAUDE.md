@@ -44,6 +44,8 @@ Key design properties of the implementation:
   the local stop-token environment), unioned with `set_value_t(V)` and
   `set_error_t(exception_ptr)`.
 - **No heap allocation:** shared state lives by value in the operation state.
+- **Scheduler affinity:** both senders have an `affine()` member, which `ex::affine` finds, and it affines every shot.
+  The escape senders have none, on purpose, so that under `affine` every re-entry goes through the start scheduler.
 - **Hardened precondition:** starting an escape after its block has completed is checked in every build, through `SMD_CALLCC_HARDENED_PRECONDITION`.
 
 ## Layout

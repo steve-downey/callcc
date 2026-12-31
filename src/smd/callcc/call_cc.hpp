@@ -289,6 +289,50 @@ struct inner_receiver {
 };
 
 // ---------------------------------------------------------------------------
+// Scheduler affinity.
+//
+// A block completes wherever its body finishes draining, and a re-entrant
+// block starts each shot wherever the shot before it completed. An escape
+// started on another execution agent therefore moves the rest of the
+// computation to that agent. `ex::affine` is the model's answer to that: it
+// makes a sender complete on the scheduler it was started on, the one the
+// receiver's environment reports through get_start_scheduler.
+//
+// Both blocks customize it. A block completes where its last shot does, so
+// `ex::affine(block)` is the same block with every shot affined: the body,
+// and for the re-entrant block each rest. Every shot then completes on the
+// start scheduler, so the next one starts there and the block completes
+// there. A shot known to complete where it started, such as a chain of just
+// and then, is not rescheduled. An escape is not marked that way, on purpose:
+// under affine every re-entry goes through the scheduler, so a loop of
+// escapes runs at one stack depth unless that scheduler is inline.
+// ---------------------------------------------------------------------------
+template <class F>
+struct affined {
+    F func;
+
+    template <class... Args>
+    auto operator()(Args &&...args)
+        -> decltype(ex::affine(func(std::forward<Args>(args)...))) {
+        return ex::affine(func(std::forward<Args>(args)...));
+    }
+};
+
+// Affining twice is affining once.
+template <class F>
+struct affined_of {
+    using type = affined<F>;
+};
+
+template <class F>
+struct affined_of<affined<F>> {
+    using type = affined<F>;
+};
+
+template <class F>
+using affined_t = typename affined_of<F>::type;
+
+// ---------------------------------------------------------------------------
 // Outer operation state — weaves the pieces together. Owns the shared state by
 // value (no heap allocation), then connects and starts the user's inner sender.
 //
@@ -396,6 +440,15 @@ struct call_cc_sender {
         return {std::move(rcvr), std::move(user_func)};
     }
 
+    // What ex::affine(block) becomes: the block with its body affined.
+    auto affine() && -> call_cc_sender<affined_t<F>, ValueType> {
+        return {affined_t<F>{std::move(user_func)}};
+    }
+
+    auto affine() const & -> call_cc_sender<affined_t<F>, ValueType> {
+        return {affined_t<F>{user_func}};
+    }
+
     auto get_env() const noexcept -> ex::env<> { return {}; }
 };
 
@@ -424,7 +477,8 @@ struct call_cc_sender {
 // shot it replaces, and all of the block's state is in its operation state.
 // A shot that completes inside its own start() therefore starts the next
 // one further down the same stack. A long loop of such shots needs a
-// scheduler in `rest`, as any synchronous recursion of senders does.
+// scheduler, as any synchronous recursion of senders does: ex::affine on
+// the block, or a hop written in `rest`.
 //
 // Each body or rest that runs is a shot. A shot has its own stop source,
 // because the escape that ends one shot must not cancel the next.
@@ -686,6 +740,18 @@ struct reentrant_call_cc_sender {
     auto connect(OuterReceiver rcvr)
         && -> reentrant_op_state<OuterReceiver, F, G, ValueType> {
         return {std::move(rcvr), std::move(body_func), std::move(rest_func)};
+    }
+
+    // What ex::affine(block) becomes: the block with every shot affined.
+    auto affine()
+        && -> reentrant_call_cc_sender<affined_t<F>, affined_t<G>, ValueType> {
+        return {affined_t<F>{std::move(body_func)},
+                affined_t<G>{std::move(rest_func)}};
+    }
+
+    auto affine() const
+        & -> reentrant_call_cc_sender<affined_t<F>, affined_t<G>, ValueType> {
+        return {affined_t<F>{body_func}, affined_t<G>{rest_func}};
     }
 
     auto get_env() const noexcept -> ex::env<> { return {}; }
