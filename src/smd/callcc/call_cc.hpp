@@ -33,6 +33,11 @@
 //
 // Within that fragment the callCC equations hold as written, and the test
 // driver checks them.
+//
+// Running c more than once needs the continuation as a function that returns
+// a sender, so that each call can be connected into a new operation state.
+// That is the two-argument form, call_cc<V>(body, rest), described where it
+// is defined below.
 #ifndef INCLUDED_SMD_CALLCC_CALL_CC
 #define INCLUDED_SMD_CALLCC_CALL_CC
 
@@ -394,6 +399,298 @@ struct call_cc_sender {
     auto get_env() const noexcept -> ex::env<> { return {}; }
 };
 
+// ---------------------------------------------------------------------------
+// The re-entrant block, call_cc<ValueType>(body, rest).
+//
+// Here the continuation is not the receiver. It is `rest`, a function from a
+// value to a sender, and a function can be called again. The block is
+//
+//     callCC body >>= rest
+//
+// with k also handed to rest, which is how a Haskell program reaches k after
+// the block has returned. `body(k)` runs first. Its value, or the value of an
+// escape, goes to `rest(k, x)`, and what that sender completes with is what
+// the block completes with.
+//
+// k is still abortive. An escape abandons whatever is running, the body or
+// an earlier rest, by the same stop-and-drain as the one-shot block. Once it
+// has drained, its operation state is destroyed and `rest(k, x)` is connected
+// into the same storage as a new operation state. Every `rest(k, x)` has the
+// same type, so the storage does not grow: a re-entered continuation replaces
+// the one before it, where a continuation called from inside itself would
+// nest. That is what lets a loop run without allocating.
+//
+// The next shot is connected and started from inside the completion of the
+// shot it replaces, and all of the block's state is in its operation state.
+// A shot that completes inside its own start() therefore starts the next
+// one further down the same stack. A long loop of such shots needs a
+// scheduler in `rest`, as any synchronous recursion of senders does.
+//
+// Each body or rest that runs is a shot. A shot has its own stop source,
+// because the escape that ends one shot must not cancel the next.
+//
+// Two things here have no Haskell counterpart. An error or a stopped
+// completion from the body goes to the outer receiver and rest is not run,
+// as with let_value. And a stop request from the outer receiver ends the
+// block between shots: an escape taken after it completes the block with
+// set_stopped and does not start another shot.
+// ---------------------------------------------------------------------------
+
+// The receiver of one shot. The body's value is the first argument to rest;
+// a rest's value is the block's. `Block` is still incomplete where the
+// shot's operation state type is named, so the environment's type is spelled
+// from OuterReceiver and not deduced from the block.
+template <class Block, class OuterReceiver, bool IsBody>
+struct shot_receiver {
+    using receiver_concept = ex::receiver_tag;
+
+    Block *block;
+
+    template <class... Args>
+    void set_value(Args &&...args) && noexcept {
+        block->finish_shot([&] {
+            if constexpr (IsBody) {
+                block->continue_with(std::forward<Args>(args)...);
+            } else {
+                block->complete(ex::set_value, std::forward<Args>(args)...);
+            }
+        });
+    }
+
+    template <class Error>
+    void set_error(Error &&err) && noexcept {
+        block->finish_shot(
+            [&] { block->complete(ex::set_error, std::forward<Error>(err)); });
+    }
+
+    void set_stopped() && noexcept {
+        block->finish_shot([&] { block->complete(ex::set_stopped); });
+    }
+
+    auto get_env() const noexcept -> decltype(ex::detail::join_env(
+        ex::prop{ex::get_stop_token, std::declval<ex::inplace_stop_token>()},
+        ex::detail::fwd_env(
+            ex::get_env(std::declval<const OuterReceiver &>())))) {
+        return ex::detail::join_env(
+            ex::prop{ex::get_stop_token, block->stop_source->get_token()},
+            ex::detail::fwd_env(ex::get_env(block->outer_receiver)));
+    }
+};
+
+template <class OuterReceiver, class F, class G, class ValueType>
+struct reentrant_op_state final : escape_sink<ValueType> {
+    using operation_state_concept = ex::operation_state_tag;
+
+    using BodySenderType = std::invoke_result_t<F &, escape_factory<ValueType>>;
+    using RestSenderType =
+        std::invoke_result_t<G &, escape_factory<ValueType>, ValueType>;
+    using BodyReceiverType =
+        shot_receiver<reentrant_op_state, OuterReceiver, true>;
+    using RestReceiverType =
+        shot_receiver<reentrant_op_state, OuterReceiver, false>;
+    using BodyOpStateType =
+        ex::connect_result_t<BodySenderType, BodyReceiverType>;
+    using RestOpStateType =
+        ex::connect_result_t<RestSenderType, RestReceiverType>;
+
+    struct on_outer_stop {
+        reentrant_op_state *block;
+        void operator()() const noexcept { block->stop_source->request_stop(); }
+    };
+    using OuterStopToken = decltype(ex::get_stop_token(
+        ex::get_env(std::declval<const OuterReceiver &>())));
+    using StopCallback = ex::stop_callback_for_t<OuterStopToken, on_outer_stop>;
+
+    enum class shot_kind { none, body, rest };
+
+    OuterReceiver outer_receiver;
+    F body_func;
+    G rest_func;
+
+    // Per shot. Declared in this order so that the callback, which reaches
+    // the source, goes first.
+    std::optional<ex::inplace_stop_source> stop_source;
+    std::optional<StopCallback> stop_callback;
+    std::atomic<bool> escape_claimed{false};
+    std::atomic<bool> escaped{false};
+    std::optional<ValueType> escape_value;
+
+    std::atomic<bool> completed{false};  // the block has completed
+    std::optional<ValueType> next_value; // the argument of the next rest
+
+    union shot_storage_t {
+        shot_storage_t() {}
+        ~shot_storage_t() {}
+        BodyOpStateType body;
+        RestOpStateType rest;
+    };
+    shot_storage_t shot_storage{};
+    shot_kind live{shot_kind::none};
+    bool body_started{false};
+
+    reentrant_op_state(OuterReceiver rcvr, F body, G rest)
+        : outer_receiver(std::move(rcvr)), body_func(std::move(body)),
+          rest_func(std::move(rest)) {}
+
+    reentrant_op_state(const reentrant_op_state &) = delete;
+    reentrant_op_state(reentrant_op_state &&) = delete;
+    reentrant_op_state &operator=(const reentrant_op_state &) = delete;
+    reentrant_op_state &operator=(reentrant_op_state &&) = delete;
+
+    ~reentrant_op_state() { end_shot(); }
+
+    void start() & noexcept { begin_shot(); }
+
+    // Called (possibly from a worker thread) when an escape sender starts.
+    void do_escape(ValueType v) noexcept override {
+        SMD_CALLCC_HARDENED_PRECONDITION(
+            !completed.load(std::memory_order_acquire));
+        if (!escape_claimed.exchange(true, std::memory_order_acq_rel)) {
+            escape_value.emplace(std::move(v));
+            escaped.store(true, std::memory_order_release);
+            stop_source->request_stop(); // abandon the rest of this shot
+        }
+    }
+
+    // The single completion of the live shot. An escape claimed during the
+    // shot re-enters; otherwise the shot's own completion is acted on.
+    template <class Fallback>
+    void finish_shot(Fallback &&fallback) noexcept {
+        if (escaped.load(std::memory_order_acquire)) {
+            continue_with(std::move(*escape_value));
+        } else {
+            std::forward<Fallback>(fallback)();
+        }
+    }
+
+    template <class... Args>
+    void continue_with(Args &&...args) noexcept {
+        try {
+            next_value.emplace(std::forward<Args>(args)...);
+        } catch (...) {
+            complete(ex::set_error, std::current_exception());
+            return;
+        }
+        begin_shot();
+    }
+
+    // Completes the outer receiver. Nothing may touch the block afterwards.
+    template <class Tag, class... Args>
+    void complete(Tag tag, Args &&...args) noexcept {
+        completed.store(true, std::memory_order_release);
+        tag(std::move(outer_receiver), std::forward<Args>(args)...);
+    }
+
+    // Destroys the previous shot, if any, then connects and starts the next.
+    // For a re-entry this runs inside the completion of the shot it destroys.
+    void begin_shot() noexcept {
+        // Checked before anything is destroyed: a stop request may be what is
+        // completing the previous shot, with its stop source still in use.
+        if (body_started &&
+            ex::get_stop_token(ex::get_env(outer_receiver)).stop_requested()) {
+            complete(ex::set_stopped);
+            return;
+        }
+        end_shot();
+        escape_value.reset();
+        escaped.store(false, std::memory_order_relaxed);
+        escape_claimed.store(false, std::memory_order_release);
+        stop_source.emplace();
+        stop_callback.emplace(ex::get_stop_token(ex::get_env(outer_receiver)),
+                              on_outer_stop{this});
+
+        escape_factory<ValueType> factory{this};
+        try {
+            if (!body_started) {
+                body_started = true;
+                ::new (&shot_storage.body) BodyOpStateType(
+                    ex::connect(body_func(factory), BodyReceiverType{this}));
+                live = shot_kind::body;
+            } else {
+                ::new (&shot_storage.rest) RestOpStateType(
+                    ex::connect(rest_func(factory, std::move(*next_value)),
+                                RestReceiverType{this}));
+                live = shot_kind::rest;
+            }
+        } catch (...) {
+            // A throwing body, rest, or connect is reported on the error
+            // channel.
+            complete(ex::set_error, std::current_exception());
+            return;
+        }
+        if (live == shot_kind::body) {
+            ex::start(shot_storage.body);
+        } else {
+            ex::start(shot_storage.rest);
+        }
+    }
+
+    void end_shot() noexcept {
+        stop_callback.reset();
+        if (live == shot_kind::body) {
+            shot_storage.body.~BodyOpStateType();
+        } else if (live == shot_kind::rest) {
+            shot_storage.rest.~RestOpStateType();
+        }
+        live = shot_kind::none;
+        stop_source.reset();
+    }
+};
+
+template <class Signature>
+struct is_not_value_completion : std::true_type {};
+
+template <class... Args>
+struct is_not_value_completion<ex::set_value_t(Args...)> : std::false_type {};
+
+template <class F, class G, class ValueType>
+struct reentrant_call_cc_sender {
+    using sender_concept = ex::sender_tag;
+
+    F body_func;
+    G rest_func;
+
+    // The block completes as rest does. The body contributes its error and
+    // stopped completions, which bypass rest. set_error_t(exception_ptr) is
+    // for a throwing body, rest, or connect, and set_stopped_t() for an
+    // outer stop request between shots.
+    template <typename, typename... Env>
+    static consteval auto get_completion_signatures() noexcept {
+        using body_sender =
+            std::invoke_result_t<F &, escape_factory<ValueType>>;
+        using rest_sender =
+            std::invoke_result_t<G &, escape_factory<ValueType>, ValueType>;
+        using extra =
+            ex::completion_signatures<ex::set_error_t(std::exception_ptr),
+                                      ex::set_stopped_t()>;
+        if constexpr (sizeof...(Env) == 0) {
+            using body_sigs = ex::completion_signatures_of_t<body_sender>;
+            using rest_sigs = ex::completion_signatures_of_t<rest_sender>;
+            return ex::detail::meta::unique<ex::detail::meta::combine<
+                ex::detail::meta::filter<is_not_value_completion, body_sigs>,
+                rest_sigs, extra>>{};
+        } else {
+            using body_sigs =
+                ex::completion_signatures_of_t<body_sender,
+                                               inner_env_t<Env>...>;
+            using rest_sigs =
+                ex::completion_signatures_of_t<rest_sender,
+                                               inner_env_t<Env>...>;
+            return ex::detail::meta::unique<ex::detail::meta::combine<
+                ex::detail::meta::filter<is_not_value_completion, body_sigs>,
+                rest_sigs, extra>>{};
+        }
+    }
+
+    template <ex::receiver OuterReceiver>
+    auto connect(OuterReceiver rcvr)
+        && -> reentrant_op_state<OuterReceiver, F, G, ValueType> {
+        return {std::move(rcvr), std::move(body_func), std::move(rest_func)};
+    }
+
+    auto get_env() const noexcept -> ex::env<> { return {}; }
+};
+
 }  // namespace callcc_detail
 
 // ---------------------------------------------------------------------------
@@ -407,6 +704,20 @@ struct call_cc_sender {
 template <class ValueType, class F>
 auto call_cc(F func) -> callcc_detail::call_cc_sender<F, ValueType> {
     return {std::move(func)};
+}
+
+// ---------------------------------------------------------------------------
+// call_cc<ValueType>(body, rest) — the re-entrant block: callCC body >>= rest,
+// with the continuation given as a function so that it can be run again.
+// `body(k)` returns a sender whose value is a ValueType. `rest(k, x)` takes
+// the escape factory and that value, and returns the sender whose completion
+// is the block's. Starting `k(y)` from the body or from a rest abandons what
+// is running and runs `rest(k, y)` as a new operation state.
+// ---------------------------------------------------------------------------
+template <class ValueType, class F, class G>
+auto call_cc(F body, G rest)
+    -> callcc_detail::reentrant_call_cc_sender<F, G, ValueType> {
+    return {std::move(body), std::move(rest)};
 }
 
 }  // namespace smd

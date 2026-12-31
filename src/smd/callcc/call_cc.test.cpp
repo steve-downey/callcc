@@ -3,6 +3,8 @@
 
 #include <smd/callcc/call_cc.hpp>
 
+#include <smd/callcc/cont.test.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <exception>
@@ -11,7 +13,9 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <utility>
+#include <vector>
 
 namespace ex = ::beman::execution;
 
@@ -421,6 +425,379 @@ TEST_CASE("each connect of a call_cc sender is an independent block",
     REQUIRE(bodies == 2);
 }
 
+// --- call_cc<V>(body, rest): the re-entrant block. It is
+//
+//     callCC body >>= rest
+//
+// with k also passed to rest. Where the Haskell program can be written with
+// the ContT oracle, the test runs both and compares.
+namespace ct = ::smd::cont;
+
+namespace {
+// A sender that counts the operation states made from it and how many of
+// those are started. It completes with no values.
+struct counters {
+    int connects{0};
+    int starts{0};
+};
+
+template <class R>
+struct counting_op {
+    using operation_state_concept = ex::operation_state_tag;
+    counters *n;
+    R receiver;
+
+    void start() & noexcept {
+        ++n->starts;
+        ex::set_value(std::move(receiver));
+    }
+};
+
+struct counting_sender {
+    using sender_concept = ex::sender_tag;
+    counters *n;
+
+    template <typename, typename...>
+    static consteval auto get_completion_signatures() noexcept {
+        return ex::completion_signatures<ex::set_value_t()>{};
+    }
+    template <ex::receiver R>
+    auto connect(R r) const -> counting_op<R> {
+        ++n->connects;
+        return {n, std::move(r)};
+    }
+    auto get_env() const noexcept -> ex::env<> { return {}; }
+};
+
+// runContT m return, at the outermost continuation.
+template <class M>
+auto oracle(const ct::cont_t<M> &m) {
+    auto [v] = ex::sync_wait(ct::eval(m)).value();
+    return v;
+}
+} // namespace
+
+TEST_CASE("law: callCC (\\_ -> m) >>= rest = m >>= rest",
+          "[callcc][reentrant][law]") {
+    auto work =
+        smd::call_cc<int>([](auto /*k*/) { return ex::just(4); },
+                          [](auto /*k*/, int x) { return ex::just(x * 10); });
+    auto [v] = ex::sync_wait(std::move(work)).value();
+
+    auto m = ct::bind(ct::call_cc([](auto /*k*/) { return ct::pure(4); }),
+                      [](int x) { return ct::pure(x * 10); });
+    REQUIRE(v == 40);
+    REQUIRE(v == oracle(m));
+}
+
+TEST_CASE("law: callCC (\\k -> k x >>= g) >>= rest = rest x",
+          "[callcc][reentrant][law]") {
+    bool g_ran = false;
+    auto work = smd::call_cc<int>(
+        [&](auto k) {
+            return k(7) | ex::let_value([&] {
+                       g_ran = true;
+                       return ex::just(0);
+                   });
+        },
+        [](auto /*k*/, int x) { return ex::just(x * 10); });
+    auto [v] = ex::sync_wait(std::move(work)).value();
+
+    auto m =
+        ct::bind(ct::call_cc([](auto k) {
+                     return ct::bind(k(7), [](int) { return ct::pure(0); });
+                 }),
+                 [](int x) { return ct::pure(x * 10); });
+    REQUIRE(v == 70);
+    REQUIRE(v == oracle(m));
+    REQUIRE_FALSE(g_ran);
+}
+
+TEST_CASE("the block completes as rest does, whatever V is",
+          "[callcc][reentrant]") {
+    SECTION("a value of another type") {
+        auto work = smd::call_cc<int>(
+            [](auto /*k*/) { return ex::just(4); },
+            [](auto /*k*/, int x) { return ex::just(std::to_string(x)); });
+        auto [s] = ex::sync_wait(std::move(work)).value();
+        REQUIRE(s == "4");
+    }
+    SECTION("an error") {
+        auto work = smd::call_cc<int>(
+            [](auto /*k*/) { return ex::just(4); },
+            [](auto /*k*/, int) {
+                return ex::just(0) | ex::then([](int) -> int {
+                           throw std::runtime_error{"rest boom"};
+                       });
+            });
+        REQUIRE_THROWS_AS(ex::sync_wait(std::move(work)), std::runtime_error);
+    }
+    SECTION("a rest that throws before it returns a sender") {
+        auto work =
+            smd::call_cc<int>([](auto /*k*/) { return ex::just(4); },
+                              [](auto /*k*/, int) -> decltype(ex::just(0)) {
+                                  throw std::runtime_error{"rest factory boom"};
+                              });
+        REQUIRE_THROWS_AS(ex::sync_wait(std::move(work)), std::runtime_error);
+    }
+}
+
+TEST_CASE("a body that does not produce a value bypasses rest",
+          "[callcc][reentrant]") {
+    bool rest_ran = false;
+    auto rest = [&](auto /*k*/, int x) {
+        rest_ran = true;
+        return ex::just(x);
+    };
+    SECTION("error") {
+        auto work = smd::call_cc<int>(
+            [](auto /*k*/) {
+                return ex::just(0) | ex::then([](int) -> int {
+                           throw std::runtime_error{"body boom"};
+                       });
+            },
+            rest);
+        REQUIRE_THROWS_AS(ex::sync_wait(std::move(work)), std::runtime_error);
+        REQUIRE_FALSE(rest_ran);
+    }
+    SECTION("stopped") {
+        auto work = smd::call_cc<int>(
+            [](auto /*k*/) {
+                return ex::just_stopped() | ex::then([] { return 0; });
+            },
+            rest);
+        REQUIRE_FALSE(ex::sync_wait(std::move(work)).has_value());
+        REQUIRE_FALSE(rest_ran);
+    }
+}
+
+TEST_CASE("re-entry: k called from rest runs rest again",
+          "[callcc][reentrant][multishot]") {
+    SECTION("once, as the oracle does") {
+        // (let ((v (call/cc (lambda (k) 1)))) (if (= v 1) (k 5) v))
+        int entries = 0;
+        auto work = smd::call_cc<int>([](auto /*k*/) { return ex::just(1); },
+                                      [&](auto k, int v) {
+                                          ++entries;
+                                          return k.when(v == 1, 5) |
+                                                 ex::then([v] { return v; });
+                                      });
+        auto [r] = ex::sync_wait(std::move(work)).value();
+
+        // The oracle has no conditional, so its continuation tells the two
+        // entries apart by the type of the value: first k itself, then 5.
+        int oracle_entries = 0;
+        auto m = ct::bind(ct::call_cc([](auto k) { return ct::pure(k); }),
+                          [&](auto v) {
+                              ++oracle_entries;
+                              if constexpr (std::integral<decltype(v)>) {
+                                  return ct::pure(v);
+                              } else {
+                                  return v(5);
+                              }
+                          });
+        REQUIRE(r == 5);
+        REQUIRE(r == oracle(m));
+        REQUIRE(entries == 2);
+        REQUIRE(entries == oracle_entries);
+    }
+    SECTION("in a loop, each time as a new operation state") {
+        // do (n, k) <- label 0
+        //    when (n < 3) (k (n + 1))
+        //    return n
+        counters rest_ops;
+        std::vector<int> seen;
+        auto work = smd::call_cc<int>(
+            [](auto /*k*/) { return ex::just(0); },
+            [&](auto k, int n) {
+                seen.push_back(n);
+                return counting_sender{&rest_ops} | ex::let_value([k, n] {
+                           return k.when(n < 3, n + 1) |
+                                  ex::then([n] { return n; });
+                       });
+            });
+        auto [r] = ex::sync_wait(std::move(work)).value();
+        REQUIRE(r == 3);
+        REQUIRE(seen == std::vector<int>{0, 1, 2, 3});
+        REQUIRE(rest_ops.connects == 4);
+        REQUIRE(rest_ops.starts == 4);
+    }
+}
+
+TEST_CASE("an escape from a nested re-entrant block re-enters the outer one",
+          "[callcc][reentrant][multishot]") {
+    auto work = smd::call_cc<int>(
+        [](auto /*k*/) { return ex::just(0); },
+        [](auto k, int n) {
+            return smd::call_cc<int>([](auto /*inner*/) { return ex::just(0); },
+                                     [k, n](auto /*inner*/, int) {
+                                         return k.when(n < 50, n + 1) |
+                                                ex::then([n] { return n; });
+                                     });
+        });
+    auto [r] = ex::sync_wait(std::move(work)).value();
+    REQUIRE(r == 50);
+}
+
+TEST_CASE("a long loop takes a scheduler hop in rest",
+          "[callcc][reentrant][multishot]") {
+    // A shot that completes inside start() starts the next one further down
+    // the same stack, so a long run of them would run out of stack. With a
+    // scheduler in rest, each shot completes from the scheduler and the next
+    // is started from there, at the same depth every time. The scheduler is
+    // taken from the environment, where sync_wait puts its run loop.
+    constexpr long shots = 100000;
+    auto work = smd::call_cc<long>(
+        [](auto /*k*/) { return ex::just(0L); },
+        [](auto k, long n) {
+            return ex::read_env(ex::get_scheduler) |
+                   ex::let_value([k, n](auto sched) {
+                       return ex::schedule(sched) | ex::let_value([k, n] {
+                                  return k.when(n < shots, n + 1) |
+                                         ex::then([n] { return n; });
+                              });
+                   });
+        });
+    auto [r] = ex::sync_wait(std::move(work)).value();
+    REQUIRE(r == shots);
+}
+
+TEST_CASE("each shot has its own stop token", "[callcc][reentrant][cancel]") {
+    // The escape that ends one shot requests stop on that shot only.
+    std::vector<bool> stop_seen_at_entry;
+    auto work = smd::call_cc<int>(
+        [](auto k) { return k(0); },
+        [&](auto k, int n) {
+            return ex::read_env(ex::get_stop_token) |
+                   ex::let_value([&, k, n](auto token) {
+                       stop_seen_at_entry.push_back(token.stop_requested());
+                       return k.when(n < 2, n + 1) |
+                              ex::then([n] { return n; });
+                   });
+        });
+    auto [r] = ex::sync_wait(std::move(work)).value();
+    REQUIRE(r == 2);
+    REQUIRE(stop_seen_at_entry == std::vector<bool>{false, false, false});
+}
+
+TEST_CASE("an outer stop request ends the block between shots",
+          "[callcc][reentrant][cancel]") {
+    // The loop below never stops escaping. The stop request arrives during
+    // the shot for n == 5, so no seventh shot is started.
+    ex::inplace_stop_source outer;
+    int entries = 0;
+    auto work = smd::call_cc<int>([](auto /*k*/) { return ex::just(0); },
+                                  [&](auto k, int n) {
+                                      ++entries;
+                                      if (n == 5) {
+                                          outer.request_stop();
+                                      }
+                                      return k.when(true, n + 1) |
+                                             ex::then([] { return 0; });
+                                  });
+    auto stoppable = ex::write_env(
+        std::move(work), ex::prop{ex::get_stop_token, outer.get_token()});
+    REQUIRE_FALSE(ex::sync_wait(std::move(stoppable)).has_value());
+    REQUIRE(entries == 6);
+}
+
+// A sender that stays pending until the test completes it from outside.
+namespace {
+struct manual_gate {
+    std::function<void()> open;
+    int armed{0};
+};
+
+template <class R>
+struct gated_op {
+    using operation_state_concept = ex::operation_state_tag;
+    manual_gate *gate;
+    R receiver;
+
+    void start() & noexcept {
+        ++gate->armed;
+        gate->open = [this] { ex::set_value(std::move(receiver)); };
+    }
+};
+
+struct gated_sender {
+    using sender_concept = ex::sender_tag;
+    manual_gate *gate;
+
+    template <typename, typename...>
+    static consteval auto get_completion_signatures() noexcept {
+        return ex::completion_signatures<ex::set_value_t()>{};
+    }
+    template <ex::receiver R>
+    auto connect(R r) const -> gated_op<R> {
+        return {gate, std::move(r)};
+    }
+    auto get_env() const noexcept -> ex::env<> { return {}; }
+};
+} // namespace
+
+TEST_CASE("re-entry from a shot that completes after start() has returned",
+          "[callcc][reentrant][multishot]") {
+    // Each shot waits at the gate. Opening it completes the shot from
+    // outside any start(), so the next shot is started from inside the
+    // completion of the one it replaces.
+    manual_gate gate;
+    auto work = smd::call_cc<int>(
+        [](auto /*k*/) { return ex::just(0); },
+        [&](auto k, int n) {
+            return gated_sender{&gate} | ex::let_value([k, n] {
+                       return k.when(n < 2, n + 1) |
+                              ex::then([n] { return n; });
+                   });
+        });
+
+    std::optional<int> out;
+    bool errored = false;
+    bool stopped = false;
+    auto op =
+        ex::connect(std::move(work), drain_receiver{&out, &errored, &stopped});
+    ex::start(op);
+    REQUIRE(gate.armed == 1);
+    REQUIRE_FALSE(out.has_value());
+
+    gate.open(); // n == 0 escapes with 1
+    REQUIRE(gate.armed == 2);
+    REQUIRE_FALSE(out.has_value());
+
+    gate.open(); // n == 1 escapes with 2
+    REQUIRE(gate.armed == 3);
+    REQUIRE_FALSE(out.has_value());
+
+    gate.open(); // n == 2 runs to the end
+    REQUIRE(out.has_value());
+    REQUIRE(*out == 2);
+    REQUIRE_FALSE(errored);
+    REQUIRE_FALSE(stopped);
+}
+
+TEST_CASE("re-entry from shots that complete on another thread",
+          "[callcc][reentrant][multishot]") {
+    ex::run_loop loop;
+    std::thread worker{[&] { loop.run(); }};
+
+    int entries = 0;
+    auto work =
+        smd::call_cc<int>([](auto /*k*/) { return ex::just(0); },
+                          [&](auto k, int n) {
+                              return ex::schedule(loop.get_scheduler()) |
+                                     ex::let_value([&, k, n] {
+                                         ++entries;
+                                         return k.when(n < 100, n + 1) |
+                                                ex::then([n] { return n; });
+                                     });
+                          });
+    auto [r] = ex::sync_wait(std::move(work)).value();
+    loop.finish();
+    worker.join();
+    REQUIRE(r == 100);
+    REQUIRE(entries == 101);
+}
+
 // --- A late escape. The escape factory is carried out of the block and
 // started after the body has completed. In Haskell this re-enters the
 // continuation. Here the continuation is a receiver that has already been
@@ -468,6 +845,20 @@ TEST_CASE("an escape started after the body has completed violates a hardened "
                         }) |
                         ex::let_value([&](int x) { return (*leaked)(x + 1); }) |
                         ex::upon_stopped([] { return -1; });
+            ex::sync_wait(std::move(work));
+        }));
+    }
+    SECTION("nor is one after a re-entrant block has completed") {
+        REQUIRE(ends_the_program([] {
+            std::optional<smd::callcc_detail::escape_factory<int>> leaked;
+            auto work =
+                smd::call_cc<int>([](auto /*k*/) { return ex::just(1); },
+                                  [&](auto k, int x) {
+                                      leaked = k;
+                                      return ex::just(x);
+                                  }) |
+                ex::let_value([&](int x) { return (*leaked)(x + 1); }) |
+                ex::upon_stopped([] { return -1; });
             ex::sync_wait(std::move(work));
         }));
     }
