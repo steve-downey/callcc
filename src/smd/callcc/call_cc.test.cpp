@@ -373,6 +373,37 @@ TEST_CASE("the continuation is used once: the first escape wins",
     }
 }
 
+TEST_CASE("when cond (k x): the conditional escape", "[callcc][when]") {
+    // safeDouble n = callCC $ \k -> do { when (n < 0) (k (-1)); return (n * 2)
+    // }
+    auto safe_double = [](int n) {
+        return smd::call_cc<int>([n](auto k) {
+            return k.when(n < 0, -1) | ex::then([n] { return n * 2; });
+        });
+    };
+    SECTION("condition false: the body runs on") {
+        auto [v] = ex::sync_wait(safe_double(21)).value();
+        REQUIRE(v == 42);
+    }
+    SECTION("condition true: escapes") {
+        auto [v] = ex::sync_wait(safe_double(-5)).value();
+        REQUIRE(v == -1);
+    }
+    SECTION("it has a value completion, so it can be a when_all child") {
+        bool sibling_tail_ran = false;
+        auto work = smd::call_cc<int>([&](auto k) {
+            return ex::when_all(k.when(true, 7), ex::just(1)) |
+                   ex::then([&](int x) {
+                       sibling_tail_ran = true;
+                       return x;
+                   });
+        });
+        auto [v] = ex::sync_wait(std::move(work)).value();
+        REQUIRE(v == 7);
+        REQUIRE_FALSE(sibling_tail_ran);
+    }
+}
+
 TEST_CASE("each connect of a call_cc sender is an independent block",
           "[callcc][multishot]") {
     // A ContT value can be run more than once. So can the sender: every

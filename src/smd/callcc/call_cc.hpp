@@ -142,12 +142,67 @@ struct escape_sender {
     auto get_env() const noexcept -> ex::env<> { return {}; }
 };
 
+// ---------------------------------------------------------------------------
+// Conditional escape sender -- Haskell's `when cond (k x)`. In Haskell k x
+// has type ContT r m b for every b, so it unifies with any other branch. A
+// C++ conditional needs both arms to be one sender type, so the test is
+// folded into the sender: it escapes when the condition holds, and otherwise
+// completes its local receiver with set_value(), the b = () instance.
+// ---------------------------------------------------------------------------
+template <class ValueType, class LocalReceiver>
+struct escape_when_op_state {
+    using operation_state_concept = ex::operation_state_tag;
+
+    escape_sink<ValueType> *sink;
+    bool condition;
+    ValueType value;
+    LocalReceiver local_receiver;
+
+    void start() & noexcept {
+        if (condition) {
+            sink->do_escape(std::move(value));
+            ex::set_stopped(std::move(local_receiver));
+        } else {
+            ex::set_value(std::move(local_receiver));
+        }
+    }
+};
+
+template <class ValueType>
+struct escape_when_sender {
+    using sender_concept = ex::sender_tag;
+
+    escape_sink<ValueType> *sink;
+    bool condition;
+    ValueType value;
+
+    template <typename, typename... Env>
+    static consteval auto get_completion_signatures() noexcept {
+        return ex::completion_signatures<ex::set_value_t(),
+                                         ex::set_stopped_t()>{};
+    }
+
+    template <ex::receiver LocalReceiver>
+    auto connect(LocalReceiver rcvr)
+        && -> escape_when_op_state<ValueType, LocalReceiver> {
+        return {sink, condition, std::move(value), std::move(rcvr)};
+    }
+
+    auto get_env() const noexcept -> ex::env<> { return {}; }
+};
+
 template <class ValueType>
 struct escape_factory {
-    escape_sink<ValueType>* sink;
+    escape_sink<ValueType> *sink;
 
+    // k x
     auto operator()(ValueType val) const -> escape_sender<ValueType> {
         return {sink, std::move(val)};
+    }
+
+    // when cond (k x)
+    auto when(bool cond, ValueType val) const -> escape_when_sender<ValueType> {
+        return {sink, cond, std::move(val)};
     }
 };
 
@@ -327,9 +382,10 @@ struct call_cc_sender {
 // ---------------------------------------------------------------------------
 // call_cc<ValueType>(f) — the sender factory. `f` is invoked with an escape
 // factory `k`; `k(x)` produces an escape sender which, when started, performs
-// the early exit. ValueType is explicit because the escape factory's signature
-// must be known before `f` is invoked. Each connect of the returned sender is
-// an independent block with its own continuation.
+// the early exit, and `k.when(cond, x)` one that does so only if `cond`.
+// ValueType is explicit because the escape factory's signature must be known
+// before `f` is invoked. Each connect of the returned sender is an independent
+// block with its own continuation.
 // ---------------------------------------------------------------------------
 template <class ValueType, class F>
 auto call_cc(F func) -> callcc_detail::call_cc_sender<F, ValueType> {
