@@ -21,12 +21,12 @@ import beman.execution.detail.get_awaiter;
 namespace beman::execution::detail {
 /*!
  * \brief Auxiliary type alias to get the result type of an awaiter.
- * \headerfile beman/execution/execution.hpp <beman/execution/execution.hpp>
+ * \headerfile beman/execution.hpp <beman/execution.hpp>
  * \internal
  */
-template <typename T, typename Promise> //-dk:TODO detail export
+template <typename T, typename... Promise> //-dk:TODO detail export
 using await_result_type =
-    decltype(::beman::execution::detail::get_awaiter(::std::declval<T>(), ::std::declval<Promise&>()).await_resume());
+    decltype(::std::declval<::beman::execution::detail::get_awaiter_t<T, Promise...>&>().await_resume());
 } // namespace beman::execution::detail
 
 // ----------------------------------------------------------------------------

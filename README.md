@@ -1,15 +1,18 @@
+# beman.execution: Building Block For Asynchronous Programs
 <!--
 SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 -->
-# beman.execution: Building Block For Asynchronous Programs
 
-<img src="https://github.com/bemanproject/beman/blob/main/images/logos/beman_logo-beman_library_under_development.png" style="width:5%; height:auto;">
+<!-- markdownlint-disable line-length -->
+[![Library Status](https://raw.githubusercontent.com/bemanproject/beman/refs/heads/main/images/badges/beman_badge-beman_library_under_development.svg)](https://github.com/bemanproject/beman/blob/main/docs/beman_library_maturity_model.md#the-beman-library-maturity-model)![Standard Target](https://github.com/bemanproject/beman/blob/main/images/badges/cpp26.svg)![Build Status](https://github.com/bemanproject/execution/actions/workflows/ci_tests.yml/badge.svg)[![Coverage](https://coveralls.io/repos/github/bemanproject/execution/badge.svg?branch=main)](https://coveralls.io/github/bemanproject/execution?branch=main)[![Compiler Explorer Example](https://img.shields.io/badge/Try%20it%20on%20Compiler%20Explorer-grey?logo=compilerexplorer&logoColor=67c52a)](https://godbolt.org/z/jeMEWGYbM)
+<!-- markdownlint-restore -->
 
-![Library Status](https://raw.githubusercontent.com/bemanproject/beman/refs/heads/main/images/badges/beman_badge-beman_library_under_development.svg) ![Standard Target](https://github.com/bemanproject/beman/blob/main/images/badges/cpp26.svg) [![Coverage](https://coveralls.io/repos/github/bemanproject/execution/badge.svg?branch=main)](https://coveralls.io/github/bemanproject/execution?branch=main)
 
-`beman.execution` provides the basic vocabulary for asynchronous
-programming as well as important algorithms implemented in terms
-of this vocabulary. The key entities of the vocabulary are:
+`beman.execution` provides the basic vocabulary for asynchronous programming as well as important algorithms implemented in terms of this vocabulary.
+
+**Implements**: [`std::execution` (P2300R10)](http://wg21.link/P2300R10).
+
+The key entities of the vocabulary are:
 
 - `scheduler` used to control where operations are executed.
     - The key operation is `schedule(scheduler) -> sender`.
@@ -27,17 +30,15 @@ Using these operations some fundamental algorithms are implemented,
 e.g.:
 
 - `just(args...)` as the starting point of a work graph without a
-    specified scheduler`.
+    specified scheduler.
 - `let_value(sender, fun)` to produce a sender based on `sender`'s
     results.
-- `on(scheduler, sender)` to execute `sender` on `scheduler`.
-- `transfer(sender, scheduler)` to complete with with `sender`'s
+- `starts_on(scheduler, sender)` to start `sender` on `scheduler`.
+- `continues_on(sender, scheduler)` to complete with `sender`'s
     results on `scheduler`.
 - `when_all(sender ...)` to complete when all `sender`s have
     completed.
 - `bulk(...)` to executed execute work, potentially concurrently.
-
-**Implements:** [`std::execution` (P2300R10)](http://wg21.link/P2300R10).
 
 **Status**: [Under development and not yet ready for production use.](https://github.com/bemanproject/beman/blob/main/docs/beman_library_maturity_model.md#under-development-and-not-yet-ready-for-production-use)
 
@@ -48,18 +49,27 @@ There are plenty of things which need to be done. See the
 for some ideas how to contribute. The [resources page](https://github.com/bemanproject/execution/blob/main/docs/resources.md)
 contains some links for general information about the sender/receivers and `std::execution`.
 
-## Build
+## Dependencies
 
-## Preconditions
+### Build Environment
 
-- cmake v3.30 or newer
-- ninja v1.13.0 or newer
-- A compiler that supports at least C++23
+This project requires at least the following to build:
 
+* A C++ compiler that conforms to the C++23 standard or greater
+* CMake 3.30 or later
 
-| Library | Linux | MacOS | Windows |
-| ------- | ----- | ----- | ------- |
-| build | ![Linux build status](https://github.com/bemanproject/execution/actions/workflows/linux.yml/badge.svg) | ![MacOS build status](https://github.com/bemanproject/execution/actions/workflows/macos.yml/badge.svg) | ![Window build status](https://github.com/bemanproject/execution/actions/workflows/windows.yml/badge.svg) |
+You can disable building tests by setting CMake option `BEMAN_EXECUTION_BUILD_TESTS` to
+`OFF` when configuring the project.
+
+You can disable building examples by setting CMake option `BEMAN_EXECUTION_BUILD_EXAMPLES` to
+`OFF` when configuring the project.
+
+By default, `beman.execution`
+provides [query_parallel_scheduler_backend](https://eel.is/c++draft/exec.parschedrepl.query). If you want to use a
+custom
+`parallel_scheduler_backend`, you can disable the default `query_parallel_scheduler_backend`
+implementation by setting CMake option
+`BEMAN_EXECUTION_WITH_DEFAULT_PARALLEL_SCHEDULER_BACKEND` to `OFF` when configuring the project.
 
 The following instructions build the library and the examples:
 
@@ -89,6 +99,35 @@ The implementation compiles and passes tests using [clang](https://clang.llvm.or
 | GCC      | 15-14   | C++26, C++23  | libstdc++        |
 | Clang    | 22-19   | C++26, C++23  | libc++           |
 | MSVC     | latest  | C++23         | MSVC STL         |
+
+### Installation
+
+#### Vcpkg
+
+The release workflow publishes `beman-execution` to the [Beman vcpkg registry](https://github.com/bemanproject/vcpkg-registry).
+After a release containing the port has been published, in your project's `vcpkg-configuration.json`, use the registry configuration from
+[this repository](vcpkg-configuration.json) and set the Beman registry's `baseline` to a registry commit
+that contains the desired `beman-execution` version.
+
+Add `beman-execution` to your project's `vcpkg.json`:
+
+```json
+{
+  "dependencies": ["beman-execution"]
+}
+```
+
+Run `vcpkg install` from your project directory. Configure CMake with the vcpkg toolchain file
+(`scripts/buildsystems/vcpkg.cmake` in your vcpkg installation) and link against the exported target:
+
+```cmake
+find_package(beman.execution CONFIG REQUIRED)
+target_link_libraries(your_target PRIVATE beman::execution)
+```
+
+The default package provides headers, including `<beman/execution.hpp>`. To use
+`import beman.execution;` with a module-capable toolchain, replace the dependency entry with
+`{"name": "beman-execution", "features": ["modules"]}`.
 
 ## License
 

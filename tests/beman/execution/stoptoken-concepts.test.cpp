@@ -1,15 +1,24 @@
 // src/beman/execution/tests/stoptoken-concepts.test.cpp
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#include <type_traits>
 #include <test/execution.hpp>
+#include <beman/execution/detail/common.hpp>
+#ifdef BEMAN_HAS_IMPORT_STD
+import std;
+#else
+#include <version>
+#include <type_traits>
+#ifdef __cpp_lib_jthread
+#include <stop_token>
+#endif
+#endif
 #ifdef BEMAN_HAS_MODULES
 import beman.execution;
 import beman.execution.detail.stop_callback_for_t;
 import beman.execution.detail.stoppable_callback_for;
 import beman.execution.detail.stoppable_source;
 #else
-#include <beman/execution/stop_token.hpp>
+#include <beman/stop_token.hpp>
 #endif
 
 namespace {
@@ -245,6 +254,11 @@ auto test_detail_stoppable_source() -> void {
 } // namespace
 
 TEST(stoptoken_concepts) {
+    static_assert(test_std::stoppable_token<test_std::inplace_stop_token>);
+    static_assert(test_std::stoppable_token<test_std::never_stop_token>);
+#ifdef __cpp_lib_jthread
+    static_assert(test_std::stoppable_token<std::stop_token>);
+#endif
     test_detail_stopppable_callback_for();
     test_stoppable_token();
     test_unstoppable_token();

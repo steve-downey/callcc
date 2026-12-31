@@ -45,6 +45,10 @@ EXAMPLE   = beman.execution.examples.stop_token
 
 ################################################
 ifeq (${hostSystemName},Darwin)
+  #-dk: this works for me:
+  # cmake -B build/simple-gcc --preset gcc-release -DCMAKE_OSX_SYSROOT=$(xcrun --show-sdk-path)
+  # cmake --build build/simple-gcc
+
   # export LLVM_PREFIX:=$(shell brew --prefix llvm)
   # export LLVM_DIR:=$(shell realpath ${LLVM_PREFIX})
   # export PATH:=${LLVM_DIR}/bin:${PATH}
@@ -53,7 +57,7 @@ ifeq (${hostSystemName},Darwin)
   # export LDFLAGS=-L$(LLVM_DIR)/lib/c++ -lc++abi -lc++ # -lc++experimental
   # export GCOV="llvm-cov gcov"
 
-  ### TODO: to test g++-15:
+  ### TODO: to test g++-16:
   # export GCC_PREFIX:=$(shell brew --prefix gcc)
   # export GCC_DIR:=$(shell realpath ${GCC_PREFIX})
 
@@ -63,16 +67,16 @@ ifeq (${hostSystemName},Darwin)
         export CXX=clang++
         CXXLIB=libc++
     else
-        export CXX=g++-15
+        export CXX=g++-16
         CXXLIB=libstdc++
     endif
     export CXX_FLAGS=-stdlib=$(CXXLIB)
   endif
   export GCOV="gcov"
 else ifeq (${hostSystemName},Linux)
-  export LLVM_DIR=/usr/lib/llvm-20
+  export LLVM_DIR=/usr/lib/llvm-23
   export PATH:=${LLVM_DIR}/bin:${PATH}
-  # export CXX=clang++-20
+  # NO! export CXX=clang++-23
 else
   export CXX=$(COMPILER)
 endif
@@ -116,7 +120,7 @@ SIMPLE_BUILD = build/simple-$(shell uname -s)
 simple: simple-test
 
 simple-config:
-	cmake -G Ninja -S . -B $(SIMPLE_BUILD) -DBEMAN_USE_MODULES=OFF -DCXXFLAGS=
+	cmake -G Ninja -S . -B $(SIMPLE_BUILD) -DBEMAN_USE_MODULES=OFF -DCMAKE_BUILD_TYPE=Debug
 
 simple-build: simple-config
 	CXXFLAGS= cmake --build $(SIMPLE_BUILD)
@@ -163,7 +167,7 @@ build build-interface:
 	  -D CMAKE_EXPORT_COMPILE_COMMANDS=ON \
 	  -D CMAKE_SKIP_INSTALL_RULES=ON \
 	  -D CMAKE_CXX_STANDARD=23 \
-	  -D CMAKE_CXX_EXTENSIONS=ON \
+	  -D CMAKE_CXX_EXTENSIONS=OFF \
 	  -D CMAKE_CXX_STANDARD_REQUIRED=ON \
 	  -D BEMAN_USE_MODULES=OFF \
 	  -D BEMAN_USE_STD_MODULE=OFF \
@@ -184,7 +188,7 @@ module build-module:
 	  -D CMAKE_EXPORT_COMPILE_COMMANDS=ON \
 	  -D CMAKE_SKIP_INSTALL_RULES=OFF \
 	  -D CMAKE_CXX_STANDARD=23 \
-	  -D CMAKE_CXX_EXTENSIONS=ON \
+	  -D CMAKE_CXX_EXTENSIONS=OFF \
 	  -D CMAKE_CXX_STANDARD_REQUIRED=ON \
 	  -D BEMAN_USE_MODULES=ON \
 	  -D BEMAN_USE_STD_MODULE=ON \
@@ -204,13 +208,13 @@ CMakeUserPresets.json:: cmake/CMakeUserPresets.json
 	ln -s $< $@
 
 # ==========================================================
-appleclang-release llvm-release release:
+appleclang-release llvm-release gcc-release release:
 	cmake --preset $@ --log-level=TRACE # XXX --fresh
 	ln -fs $(BUILDROOT)/$@/compile_commands.json .
 	cmake --workflow --preset $@
 
 # ==========================================================
-appleclang-debug llvm-debug debug:
+appleclang-debug llvm-debug gcc-debug debug:
 	cmake --preset $@ --log-level=TRACE # XXX --fresh
 	ln -fs $(BUILDROOT)build/$@/compile_commands.json .
 	cmake --workflow --preset $@
