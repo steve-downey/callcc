@@ -1,15 +1,34 @@
 // src/beman/execution/tests/exec-bulk.test.cpp -*-C++-*-
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include <test/execution.hpp>
+#include <test/attribute_sender.hpp>
+#include <test/sender_env.hpp>
+#include <beman/execution/detail/common.hpp>
+#ifdef BEMAN_HAS_IMPORT_STD
+import std;
+#else
+#include <version>
+#include <algorithm>
+#include <concepts>
 #include <cstdlib>
+#include <functional>
+#include <numeric>
+#include <ranges>
 #include <stdexcept>
 #include <tuple>
+#include <type_traits>
 #include <vector>
-#include <test/execution.hpp>
+#ifdef __cpp_lib_parallel_algorithm
+#include <execution>
+#endif
+#endif
 #ifdef BEMAN_HAS_MODULES
 import beman.execution;
+import beman.execution.detail.meta.combine;
+import beman.execution.detail.meta.unique;
 #else
-#include <beman/execution/execution.hpp>
+#include <beman/execution.hpp>
 #endif
 
 namespace {
@@ -63,6 +82,44 @@ auto test_bulk() {
 
     for (::std::size_t i = 0; i < results.size(); ++i) {
         ASSERT(results[i] == expected[i]);
+    }
+}
+
+auto test_bulk_predecessor_result() {
+    {
+        auto sndr  = test_std::just(std::make_unique<int>(114)) |
+                     test_std::bulk(test_std::par, 1, [](int i, std::unique_ptr<int>& ptr) noexcept {
+                        ASSERT(ptr && *ptr == 114);
+                        ASSERT(i == 0);
+                     });
+        auto [ptr] = test_std::sync_wait(std::move(sndr)).value();
+        ASSERT(ptr && *ptr == 114);
+    }
+    {
+        auto sndr  = test_std::just(std::make_unique<int>(514)) |
+                     test_std::bulk_chunked(test_std::par, 1, [](int i, int j, std::unique_ptr<int>& ptr) noexcept {
+                        ASSERT(ptr && *ptr == 514);
+                        ASSERT(i == 0 && j == 1);
+                     });
+        auto [ptr] = test_std::sync_wait(std::move(sndr)).value();
+        ASSERT(ptr && *ptr == 514);
+    }
+    {
+        auto sndr  = test_std::just(std::make_unique<int>(114)) |
+                     test_std::bulk_unchunked(test_std::par, 1, [](int i, std::unique_ptr<int>& ptr) noexcept {
+                        ASSERT(ptr && *ptr == 114);
+                        ASSERT(i == 0);
+                     });
+        auto [ptr] = test_std::sync_wait(std::move(sndr)).value();
+        ASSERT(ptr && *ptr == 114);
+    }
+    {
+        auto [vec] =
+            test_std::sync_wait(
+                test_std::just(std::vector{1, 2, 3, 4}) |
+                test_std::bulk(test_std::par, 4uz, [](std::size_t i, std::vector<int>& vec) noexcept { vec[i] *= 2; }))
+                .value();
+        ASSERT((vec == std::vector{2, 4, 6, 8}));
     }
 }
 
@@ -254,6 +311,7 @@ auto test_bulk_shape_zero() {
     ASSERT(counter == 0);
 }
 
+#ifdef __cpp_exceptions
 auto test_bulk_exception_handling() {
     bool error_caught = false;
 
@@ -299,6 +357,7 @@ auto test_bulk_unchunked_exception_handling() {
     }
     ASSERT(error_caught);
 }
+#endif // __cpp_exceptions
 
 auto test_bulk_chunked_noexcept() {
     auto b0             = test_std::bulk_chunked(test_std::just(), test_std::seq, 1, [](int, int) noexcept {});
@@ -369,14 +428,230 @@ auto test_bulk_multiple_values() {
     ASSERT(sum_a == 30);
     ASSERT(sum_b == 60 + 0 + 1 + 2);
 }
+#if defined(__cpp_lib_parallel_algorithm) && defined(__cpp_exceptions)
+template <bool IsChunked, typename Policy, typename Shape, typename Fn, typename Child>
+struct pstl_for_each_sender {
+    using sender_concept = test_std::sender_tag;
+
+    template <typename Rcvr>
+    struct receiver {
+        using receiver_concept = test_std::receiver_tag;
+
+        template <typename... Args>
+        auto set_value(Args&&... args) noexcept -> void {
+            try {
+                auto indices = std::views::iota(Shape(0), shape);
+                std::for_each(policy, std::ranges::begin(indices), std::ranges::end(indices), [&](Shape i) {
+                    if constexpr (IsChunked) {
+                        std::invoke(fn, i, i + Shape(1), args...);
+                    } else {
+                        std::invoke(fn, i, args...);
+                    };
+                });
+                test_std::set_value(std::move(rcvr), std::forward<Args>(args)...);
+            } catch (...) {
+                test_std::set_error(std::move(rcvr), std::current_exception());
+            }
+        }
+
+        template <typename E>
+        auto set_error(E e) noexcept -> void {
+            test_std::set_error(std::move(rcvr), std::move(e));
+        }
+
+        auto set_stopped() noexcept -> void { test_std::set_stopped(std::move(rcvr)); }
+
+        auto get_env() const noexcept { return test_std::get_env(rcvr); }
+
+        Rcvr   rcvr;
+        Policy policy;
+        Shape  shape;
+        Fn     fn;
+    };
+
+    template <typename, typename... Env>
+    static consteval auto get_completion_signatures() {
+        constexpr auto compl_sigs = test_std::get_completion_signatures<Child, Env...>();
+        return test_std::detail::meta::unique<test_std::detail::meta::combine<
+            std::remove_cvref_t<decltype(compl_sigs)>,
+            test_std::completion_signatures<test_std::set_error_t(std::exception_ptr)>>>{};
+    }
+
+    template <typename Rcvr>
+    auto connect(Rcvr rcvr) && noexcept {
+        return test_std::connect(std::move(child),
+                                 receiver{std::move(rcvr), std::move(policy), std::move(shape), std::move(fn)});
+    }
+
+    auto get_env() const noexcept { return test_std::get_env(child); }
+
+    Policy policy;
+    Shape  shape;
+    Fn     fn;
+    Child  child;
+};
+
+template <typename Tag>
+struct pstl_domain {
+    template <typename Sndr, typename Env>
+        requires std::same_as<test_std::tag_of_t<Sndr>, test_std::bulk_chunked_t> ||
+                 std::same_as<test_std::tag_of_t<Sndr>, test_std::bulk_unchunked_t>
+    static auto transform_sender(Tag, Sndr sndr, const Env&) {
+        auto [_, data, child]    = std::move(sndr);
+        auto [policy, shape, fn] = std::move(data);
+        return pstl_for_each_sender<std::same_as<test_std::tag_of_t<Sndr>, test_std::bulk_chunked_t>,
+                                    decltype(policy),
+                                    decltype(shape),
+                                    decltype(fn),
+                                    decltype(child)>{
+            std::move(policy), std::move(shape), std::move(fn), std::move(child)};
+    }
+};
+
+struct pstl_env1 {
+    static auto query(test_std::get_domain_t) noexcept { return pstl_domain<test_std::start_t>{}; }
+};
+
+struct pstl_env2 {
+    template <typename Env>
+    static auto query(test_std::get_completion_domain_t<>, const Env&) noexcept {
+        return pstl_domain<test_std::set_value_t>{};
+    }
+};
+
+struct pstl_just_sender {
+    using sender_concept = test_std::sender_tag;
+
+    template <typename Rcvr>
+    struct state {
+        using operation_state_concept = test_std::operation_state_tag;
+
+        auto start() & noexcept -> void { test_std::set_value(std::move(rcvr)); }
+
+        Rcvr rcvr;
+    };
+
+    template <typename...>
+    static consteval auto get_completion_signatures() noexcept {
+        return test_std::completion_signatures<test_std::set_value_t()>{};
+    }
+
+    template <typename Rcvr>
+    auto connect(Rcvr rcvr) && noexcept {
+        return state<Rcvr>{std::move(rcvr)};
+    }
+
+    static auto get_env() noexcept { return pstl_env2{}; }
+};
+
+static_assert(test_std::sender<pstl_just_sender>);
+
+auto test_bulk_customization() {
+    {
+        // starting-domain customization
+        std::vector<int> vec(32);
+        std::ranges::iota(vec, 1);
+        std::vector<int> result(vec.size());
+        test_std::sync_wait(
+            test_std::just() |
+            test_std::bulk(test_std::par, vec.size(), [&](std::size_t i) noexcept { result[i] = vec[i] * vec[i]; }) |
+            test_std::write_env(pstl_env1{}));
+
+        for (std::size_t i = 0; i < vec.size(); ++i) {
+            ASSERT(result[i] == vec[i] * vec[i]);
+        }
+    }
+    {
+        // completing-domain customization
+        test::use_type<pstl_just_sender::sender_concept>();
+        std::vector<int> vec(32);
+        std::ranges::iota(vec, 1);
+        std::vector<int> result(vec.size());
+        test_std::sync_wait(
+            pstl_just_sender{} |
+            test_std::bulk(test_std::par, vec.size(), [&](std::size_t i) noexcept { result[i] = vec[i] * 2; }));
+
+        for (std::size_t i = 0; i < vec.size(); ++i) {
+            ASSERT(result[i] == vec[i] * 2);
+        }
+    }
+}
+#endif
+
+auto test_bulk_attributes() {
+    // est_std::bulk(test_std::par, vec.size(), [&](std::size_t i) noexcept { result[i] = vec[i] * 2; }));
+    test::sender_env s{42};
+    test::test_sender_env<true>(42, test::test_forwardable_attr{}, s);
+    test::test_sender_env<true>(84, test::test_non_forwardable_attr{}, s);
+    test::test_sender_env<true>(42, test::test_forwardable_attr{}, test_std::bulk(s, test_std::seq, 1, [](int) {}));
+    test::test_sender_env<false>(
+        84, test::test_non_forwardable_attr{}, test_std::bulk(s, test_std::seq, 1, [](int) {}));
+    test::test_sender_env<true>(
+        42, test::test_forwardable_attr{}, test_std::bulk_chunked(s, test_std::seq, 1, [](int) {}));
+    test::test_sender_env<false>(
+        84, test::test_non_forwardable_attr{}, test_std::bulk_chunked(s, test_std::seq, 1, [](int) {}));
+    test::test_sender_env<true>(
+        42, test::test_forwardable_attr{}, test_std::bulk_unchunked(s, test_std::seq, 1, [](int) {}));
+    test::test_sender_env<false>(
+        84, test::test_non_forwardable_attr{}, test_std::bulk_unchunked(s, test_std::seq, 1, [](int) {}));
+}
+
+using test::attribute_sender;
+using test::completion_domain_t;
+using test::error_domain;
+using test::has_completion_scheduler;
+using test::stopped_domain;
+using test::value_domain;
+
+// A callback which may throw turns a value completion into an error completion: the error
+// completion then no longer comes from the error completion of the child only.
+auto test_bulk_completion_attributes() -> void {
+    test_std::run_loop value_loop, error_loop, stopped_loop;
+    const auto         value_scheduler   = value_loop.get_scheduler();
+    const auto         error_scheduler   = error_loop.get_scheduler();
+    const auto         stopped_scheduler = stopped_loop.get_scheduler();
+    const auto         env               = test_std::env<>{};
+    const auto         child             = attribute_sender<>{value_scheduler, error_scheduler, stopped_scheduler};
+
+    const auto check_unchanged = [&](const auto& sndr) {
+        using sender_t   = std::remove_cvref_t<decltype(sndr)>;
+        const auto attrs = test_std::get_env(sndr);
+        ASSERT(test_std::get_completion_scheduler<test_std::set_value_t>(attrs, env) == value_scheduler);
+        ASSERT(test_std::get_completion_scheduler<test_std::set_stopped_t>(attrs, env) == stopped_scheduler);
+        static_assert(std::same_as<completion_domain_t<test_std::set_value_t, sender_t>, value_domain>);
+        static_assert(std::same_as<completion_domain_t<test_std::set_stopped_t, sender_t>, stopped_domain>);
+    };
+    const auto check = [&](const auto& nothrow, const auto& throwing) {
+        using nothrow_t  = std::remove_cvref_t<decltype(nothrow)>;
+        using throwing_t = std::remove_cvref_t<decltype(throwing)>;
+        check_unchanged(nothrow);
+        check_unchanged(throwing);
+
+        ASSERT(test_std::get_completion_scheduler<test_std::set_error_t>(test_std::get_env(nothrow), env) ==
+               error_scheduler);
+        static_assert(std::same_as<completion_domain_t<test_std::set_error_t, nothrow_t>, error_domain>);
+
+        static_assert(!has_completion_scheduler<test_std::set_error_t, throwing_t, test_std::env<>>);
+        static_assert(std::same_as<completion_domain_t<test_std::set_error_t, throwing_t>,
+                                   test_std::indeterminate_domain<value_domain, error_domain>>);
+    };
+
+    check(child | test_std::bulk(test_std::seq, 1, [](int, int&) noexcept {}),
+          child | test_std::bulk(test_std::seq, 1, [](int, int&) {}));
+    check(child | test_std::bulk_chunked(test_std::seq, 1, [](int, int, int&) noexcept {}),
+          child | test_std::bulk_chunked(test_std::seq, 1, [](int, int, int&) {}));
+    check(child | test_std::bulk_unchunked(test_std::seq, 1, [](int, int&) noexcept {}),
+          child | test_std::bulk_unchunked(test_std::seq, 1, [](int, int&) {}));
+}
 
 } // namespace
 
 TEST(exec_bulk) {
 
-    try {
+    BEMAN_EXECUTION_TRY {
 
         test_bulk();
+        test_bulk_predecessor_result();
         test_bulk_noexcept();
         test_bulk_pipeable();
         test_bulk_chunked();
@@ -387,19 +662,23 @@ TEST(exec_bulk) {
         test_bulk_unchunked_pipeable();
         test_execution_policies();
         test_bulk_shape_zero();
+#ifdef __cpp_exceptions
         test_bulk_exception_handling();
         test_bulk_chunked_exception_handling();
         test_bulk_unchunked_exception_handling();
+#endif
         test_bulk_chunked_noexcept();
         test_bulk_unchunked_noexcept();
         test_bulk_shape_one();
         test_bulk_chunked_covers_full_range();
         test_bulk_multiple_values();
-
-    } catch (...) {
-
-        ASSERT(nullptr == +"the bulk tests shouldn't throw");
+#if defined(__cpp_lib_parallel_algorithm) && defined(__cpp_exceptions)
+        test_bulk_customization();
+#endif
     }
+    BEMAN_EXECUTION_CATCH(...) { ASSERT(nullptr == +"the bulk tests shouldn't throw"); }
 
-    return EXIT_SUCCESS;
+    test_bulk_attributes();
+    test_bulk_completion_attributes();
+    return 0;
 }

@@ -24,7 +24,7 @@ import beman.execution.detail.nothrow_callable;
 namespace beman::execution::detail {
 /*!
  * \brief Helper class to get the result of a function which may be only called once.
- * \headerfile beman/execution/execution.hpp <beman/execution/execution.hpp>
+ * \headerfile beman/execution.hpp <beman/execution.hpp>
  * \internal
  */
 template <typename Fun>
@@ -32,7 +32,10 @@ struct emplace_from {
     using type = ::beman::execution::detail::call_result_t<Fun>;
     Fun fun;
 
-    explicit constexpr operator type() && noexcept(::beman::execution::detail::nothrow_callable<Fun>) {
+    constexpr auto operator()() && noexcept(::beman::execution::detail::nothrow_callable<Fun>) -> type {
+        return ::std::move(fun)();
+    }
+    constexpr operator type() && noexcept(::beman::execution::detail::nothrow_callable<Fun>) {
         return ::std::move(fun)();
     }
 };
