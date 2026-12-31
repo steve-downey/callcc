@@ -121,14 +121,11 @@ smd::call_cc<int>(body, rest) | ex::affine()
 A block completes where its last shot does, so the affined block is the same block with every shot affined: the body, and each `rest`.
 Each shot then completes on the start scheduler, so the next one is started there, and the block completes there.
 A shot known to complete where it started, such as `just(x) | then(f)`, is not rescheduled.
+A coroutine `ex::task` passes whatever it awaits through `ex::affine`, so a block awaited in a task is affined shot by shot without being asked.
 
 An escape is not marked that way, on purpose.
 Under `affine` every re-entry goes through the scheduler, so a loop of escapes runs at one stack depth unless that scheduler is `inline_scheduler`.
 The scheduler comes from the environment and the hop is a `continues_on`, so nothing here is hidden from the sender model.
-
-With the vendored `beman.execution`, `ex::affine` does not compile against `sync_wait`'s run loop when it has to reschedule, because that scheduler's `schedule()` is not `const`.
-Upstream has since made it `const`.
-The tests work around it with a wrapper scheduler until the vendored copy is updated.
 
 ## Limits
 
