@@ -311,6 +311,7 @@ TEST_CASE("law: callCC (\\_ -> m) = m, on every channel", "[callcc][law]") {
     }
 }
 
+// 12490cba-57bc-4c64-b1a7-edfa096ec4c7
 TEST_CASE("law: callCC (\\k -> k x >>= g) = return x", "[callcc][law]") {
     bool g_ran = false;
     auto work = smd::call_cc<int>([&](auto k) {
@@ -323,6 +324,7 @@ TEST_CASE("law: callCC (\\k -> k x >>= g) = return x", "[callcc][law]") {
     REQUIRE(v == 7);
     REQUIRE_FALSE(g_ran); // the local continuation was abandoned
 }
+// 12490cba-57bc-4c64-b1a7-edfa096ec4c7 end
 
 TEST_CASE("law: callCC (\\k -> m >>= k) = m", "[callcc][law]") {
     auto work = smd::call_cc<int>([](auto k) {
@@ -490,6 +492,7 @@ TEST_CASE("law: callCC (\\_ -> m) >>= rest = m >>= rest",
     REQUIRE(v == oracle(m));
 }
 
+// fbefc060-0c90-471e-a52f-c8e0a61ee9b7
 TEST_CASE("law: callCC (\\k -> k x >>= g) >>= rest = rest x",
           "[callcc][reentrant][law]") {
     bool g_ran = false;
@@ -512,6 +515,7 @@ TEST_CASE("law: callCC (\\k -> k x >>= g) >>= rest = rest x",
     REQUIRE(v == oracle(m));
     REQUIRE_FALSE(g_ran);
 }
+// fbefc060-0c90-471e-a52f-c8e0a61ee9b7 end
 
 TEST_CASE("the block completes as rest does, whatever V is",
           "[callcc][reentrant]") {

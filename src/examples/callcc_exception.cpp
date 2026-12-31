@@ -34,6 +34,7 @@
 namespace ex = ::beman::execution;
 
 // when (n < 0) (raise (-1)); return (n * 2)
+// c5c16274-e079-450b-9aa1-55f276d6b01a
 int safe_double(int n) {
     auto work = smd::call_cc<int>([n](auto raise) {
         return raise.when(n < 0, -1) | ex::then([n] { return n * 2; });
@@ -41,6 +42,7 @@ int safe_double(int n) {
     auto [result] = ex::sync_wait(std::move(work)).value();
     return result;
 }
+// c5c16274-e079-450b-9aa1-55f276d6b01a end
 
 // The same function with a thrown exception as the condition.
 int safe_double_catching(int n) {

@@ -701,10 +701,12 @@ struct reentrant_call_cc_sender {
 // before `f` is invoked. Each connect of the returned sender is an independent
 // block with its own continuation.
 // ---------------------------------------------------------------------------
+// 7bf0bd50-45fa-4b39-9724-a2f594bf5442
 template <class ValueType, class F>
 auto call_cc(F func) -> callcc_detail::call_cc_sender<F, ValueType> {
     return {std::move(func)};
 }
+// 7bf0bd50-45fa-4b39-9724-a2f594bf5442 end
 
 // ---------------------------------------------------------------------------
 // call_cc<ValueType>(body, rest) — the re-entrant block: callCC body >>= rest,
@@ -714,11 +716,13 @@ auto call_cc(F func) -> callcc_detail::call_cc_sender<F, ValueType> {
 // is the block's. Starting `k(y)` from the body or from a rest abandons what
 // is running and runs `rest(k, y)` as a new operation state.
 // ---------------------------------------------------------------------------
+// 3411de17-a47e-4626-81d8-9079ed469801
 template <class ValueType, class F, class G>
 auto call_cc(F body, G rest)
     -> callcc_detail::reentrant_call_cc_sender<F, G, ValueType> {
     return {std::move(body), std::move(rest)};
 }
+// 3411de17-a47e-4626-81d8-9079ed469801 end
 
 }  // namespace smd
 

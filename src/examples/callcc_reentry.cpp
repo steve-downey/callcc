@@ -31,6 +31,7 @@ namespace ex = ::beman::execution;
 
 // The loop above. The body supplies the first n. Each pass prints n, and
 // either jumps back with n + 1 or falls through with n.
+// 266cb577-f932-44a0-a4a3-e7f4f0d6201b
 int count_to_three() {
     auto work = smd::call_cc<int>([](auto /*again*/) { return ex::just(0); },
                                   [](auto again, int n) {
@@ -41,10 +42,12 @@ int count_to_three() {
     auto [result] = ex::sync_wait(std::move(work)).value();
     return result;
 }
+// 266cb577-f932-44a0-a4a3-e7f4f0d6201b end
 
 // Retry. `fetch` fails on its first two attempts. The handler for the failure
 // jumps back to the top with the next attempt number, and the attempt that
 // succeeds falls through with its value.
+// bcdc0662-0977-4914-945e-3f30499c49d8
 int fetch_with_retry() {
     auto fetch = [](int attempt) {
         return ex::just(attempt) | ex::then([](int a) -> int {
@@ -67,6 +70,7 @@ int fetch_with_retry() {
     auto [result] = ex::sync_wait(std::move(work)).value();
     return result;
 }
+// bcdc0662-0977-4914-945e-3f30499c49d8 end
 
 int main() {
     std::println("count_to_three:");

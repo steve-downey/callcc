@@ -23,6 +23,7 @@ int main() {
     // The escape `ret` is the captured continuation. We reach it half-way
     // through the pipeline and jump straight out with the value 42; the
     // trailing `then` (which would multiply by 1000) is never run.
+    // 8e2026b6-d439-4577-b36d-38f7de2bfb2a
     auto work = smd::call_cc<int>([&](auto ret) {
         return ex::just(21) | ex::then([](int x) { return x * 2; }) // 21 -> 42
                |
@@ -34,6 +35,7 @@ int main() {
     });
 
     auto [result] = ex::sync_wait(std::move(work)).value();
+    // 8e2026b6-d439-4577-b36d-38f7de2bfb2a end
 
     std::println("early_return: result = {} (tail ran = {})", result, tail_ran);
     // Expected: result = 42 (tail ran = false)
