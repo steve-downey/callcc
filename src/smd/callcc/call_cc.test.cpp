@@ -420,3 +420,56 @@ TEST_CASE("each connect of a call_cc sender is an independent block",
     REQUIRE(b == 2);
     REQUIRE(bodies == 2);
 }
+
+// --- A late escape. The escape factory is carried out of the block and
+// started after the body has completed. In Haskell this re-enters the
+// continuation. Here the continuation is a receiver that has already been
+// completed, so it is a hardened precondition violation, and the program is
+// ended. The violating program runs in a child process.
+#if __has_include(<sys/wait.h>) && __has_include(<unistd.h>)
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <cstdio>
+
+namespace {
+// Runs `f` in a child process. True if the child did not exit normally.
+template <class F>
+bool ends_the_program(F f) {
+    const pid_t child = ::fork();
+    if (child == 0) {
+        // Keep the violation report out of the test log.
+        if (std::freopen("/dev/null", "w", stderr) == nullptr) {
+            ::_exit(2);
+        }
+        f();
+        ::_exit(0);
+    }
+    int status = 0;
+    ::waitpid(child, &status, 0);
+    return !(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+} // namespace
+
+TEST_CASE("an escape started after the body has completed violates a hardened "
+          "precondition",
+          "[callcc][precondition]") {
+    SECTION("an escape while the body runs is within the contract") {
+        REQUIRE_FALSE(ends_the_program([] {
+            ex::sync_wait(smd::call_cc<int>([](auto k) { return k(1); }));
+        }));
+    }
+    SECTION("an escape after the body has completed is not") {
+        REQUIRE(ends_the_program([] {
+            std::optional<smd::callcc_detail::escape_factory<int>> leaked;
+            auto work = smd::call_cc<int>([&](auto k) {
+                            leaked = k;
+                            return ex::just(1);
+                        }) |
+                        ex::let_value([&](int x) { return (*leaked)(x + 1); }) |
+                        ex::upon_stopped([] { return -1; });
+            ex::sync_wait(std::move(work));
+        }));
+    }
+}
+#endif

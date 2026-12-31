@@ -25,9 +25,11 @@
 //     own completion.
 //   - k has the dynamic extent of the block's operation. Starting an escape
 //     after the body has completed is outside the model: in Haskell it would
-//     run c a second time, and a receiver cannot be completed twice. The
-//     precondition of k(x) is that the block's operation has been started
-//     and its body has not yet completed.
+//     run c a second time, and a receiver cannot be completed twice. It
+//     is a hardened precondition of starting an escape that the block's
+//     body has not yet completed. The check needs the block's operation
+//     state, so it can be made only while that state is alive. Using k
+//     after the operation state is destroyed is undefined.
 //
 // Within that fragment the callCC equations hold as written, and the test
 // driver checks them.
@@ -43,6 +45,16 @@
 #include <optional>
 #include <type_traits>
 #include <utility>
+
+// A hardened precondition is checked in every build. Where the implementation
+// has C++26 contracts it is a contract assertion, and the build chooses how a
+// violation is handled. Elsewhere a violation calls std::terminate.
+#if defined(__cpp_contracts) && __cpp_contracts >= 202502L
+#define SMD_CALLCC_HARDENED_PRECONDITION(cond) contract_assert(cond)
+#else
+#define SMD_CALLCC_HARDENED_PRECONDITION(cond)                                 \
+    ((cond) ? static_cast<void>(0) : ::std::terminate())
+#endif
 
 namespace smd {
 
@@ -80,6 +92,7 @@ struct call_cc_shared_state : escape_sink<ValueType> {
     ex::inplace_stop_source  stop_source;
     std::atomic<bool>        escape_claimed{false};  // one-shot winner latch
     std::atomic<bool>        escaped{false};         // publishes escape_value
+    std::atomic<bool> completed{false};              // the body has completed
     std::optional<ValueType> escape_value;
 
     explicit call_cc_shared_state(OuterReceiver&& rcvr)
@@ -87,6 +100,8 @@ struct call_cc_shared_state : escape_sink<ValueType> {
 
     // Called (possibly from a worker thread) when an escape sender starts.
     void do_escape(ValueType v) noexcept override {
+        SMD_CALLCC_HARDENED_PRECONDITION(
+            !completed.load(std::memory_order_acquire));
         if (!escape_claimed.exchange(true, std::memory_order_acq_rel)) {
             escape_value.emplace(std::move(v));
             escaped.store(true, std::memory_order_release);  // publish value
@@ -232,6 +247,7 @@ struct inner_receiver {
 
     template <class Fallback>
     void finish(Fallback&& fallback) noexcept {
+        shared_state->completed.store(true, std::memory_order_release);
         if (shared_state->has_escaped()) {
             ex::set_value(std::move(shared_state->outer_receiver),
                           std::move(*shared_state->escape_value));
@@ -332,6 +348,7 @@ struct call_cc_op_state {
         } catch (...) {
             // A throwing user factory or connect must be reported through the
             // error channel, not escape this noexcept start() and terminate.
+            shared_state.completed.store(true, std::memory_order_release);
             ex::set_error(std::move(shared_state.outer_receiver),
                           std::current_exception());
             return;
