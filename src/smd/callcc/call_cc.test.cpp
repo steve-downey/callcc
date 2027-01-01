@@ -9,6 +9,7 @@
 
 #include <exception>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -839,7 +840,7 @@ TEST_CASE("affine: a one-shot block completes where it was started",
                    .value();
 
     std::thread::id affine;
-    auto [b] = ex::sync_wait(block() | ex::affine() | ex::then([&](int v) {
+    auto [b] = ex::sync_wait(block() | ex::affine | ex::then([&](int v) {
                                  affine = std::this_thread::get_id();
                                  return v;
                              }))
@@ -889,12 +890,11 @@ TEST_CASE("affine: every shot of a re-entrant block starts where the block "
 
     std::vector<std::thread::id> affine;
     std::thread::id affine_end;
-    auto [b] =
-        ex::sync_wait(block(affine) | ex::affine() | ex::then([&](int v) {
-                          affine_end = std::this_thread::get_id();
-                          return v;
-                      }))
-            .value();
+    auto [b] = ex::sync_wait(block(affine) | ex::affine | ex::then([&](int v) {
+                                 affine_end = std::this_thread::get_id();
+                                 return v;
+                             }))
+                   .value();
 
     loop.finish();
     worker.join();
@@ -923,7 +923,7 @@ TEST_CASE("affine: a long loop of escapes needs no hop in rest",
                                        return k.when(n < shots, n + 1) |
                                               ex::then([n] { return n; });
                                    }) |
-                ex::affine();
+                ex::affine;
     auto [r] = ex::sync_wait(std::move(work)).value();
     REQUIRE(r == shots);
 }
@@ -986,8 +986,8 @@ TEST_CASE("affine: affining a block twice is affining it once",
     static_assert(std::same_as<decltype(reentrant.affine()),
                                decltype(reentrant.affine().affine())>);
 
-    auto [r] = ex::sync_wait(std::move(reentrant) | ex::affine() | ex::affine())
-                   .value();
+    auto [r] =
+        ex::sync_wait(std::move(reentrant) | ex::affine | ex::affine).value();
     REQUIRE(r == 1);
 }
 
@@ -1055,8 +1055,21 @@ TEST_CASE("an escape started after the body has completed violates a hardened "
             ex::sync_wait(std::move(work));
         }));
     }
+    SECTION("nor is a late k.value") {
+        REQUIRE(ends_the_program([] {
+            std::optional<smd::callcc_detail::escape_factory<int>> leaked;
+            auto work =
+                smd::call_cc<int>([&](auto k) {
+                    leaked = k;
+                    return ex::just(1);
+                }) |
+                ex::let_value([&](int x) { return leaked->value(x + 1); });
+            ex::sync_wait(std::move(work));
+        }));
+    }
 }
 #endif
+
 TEST_CASE("value_escape sender values its local receiver and stashes the value",
           "[callcc][value_escape]") {
     int value = 0;
@@ -1116,4 +1129,351 @@ TEST_CASE("call_cc_from normal completion", "[callcc][deduction]") {
         [](smd::escape_fn<int> /*escape*/) { return ex::just(10); });
     auto [v] = ex::sync_wait(std::move(work)).value();
     REQUIRE(v == 10);
+}
+
+// --- The re-entrant block, in the corners the tests above leave out.
+TEST_CASE("re-entrant: the first escape in a shot wins",
+          "[callcc][reentrant]") {
+    int entries = 0;
+    auto work = smd::call_cc<int>(
+        [](auto k) {
+            return ex::when_all(k.when(true, 1), k.when(true, 2)) |
+                   ex::then([] { return 0; });
+        },
+        [&](auto /*k*/, int x) {
+            ++entries;
+            return ex::just(x);
+        });
+    auto [v] = ex::sync_wait(std::move(work)).value();
+    REQUIRE(v == 1);
+    REQUIRE(entries == 1);
+}
+
+TEST_CASE("re-entrant: a function that throws is reported through set_error",
+          "[callcc][reentrant][error]") {
+    SECTION("a body that throws before it returns a sender") {
+        bool rest_ran = false;
+        auto work = smd::call_cc<int>(
+            [](auto /*k*/) -> decltype(ex::just(0)) {
+                throw std::runtime_error{"body factory boom"};
+            },
+            [&](auto /*k*/, int x) {
+                rest_ran = true;
+                return ex::just(x);
+            });
+        REQUIRE_THROWS_AS(ex::sync_wait(std::move(work)), std::runtime_error);
+        REQUIRE_FALSE(rest_ran);
+    }
+    SECTION("a rest that throws when it is re-entered") {
+        int entries = 0;
+        auto work = smd::call_cc<int>(
+            [](auto /*k*/) { return ex::just(0); },
+            [&](auto k, int n) {
+                ++entries;
+                if (n == 2) {
+                    throw std::runtime_error{"rest boom on re-entry"};
+                }
+                return k.when(n < 5, n + 1) | ex::then([n] { return n; });
+            });
+        REQUIRE_THROWS_AS(ex::sync_wait(std::move(work)), std::runtime_error);
+        REQUIRE(entries == 3);
+    }
+}
+
+TEST_CASE("re-entrant: k.value(x) re-enters rest and its own pipeline runs on",
+          "[callcc][reentrant][value_escape]") {
+    // k.value completes its own receiver with the value, so the stage after
+    // it runs. The value that reaches rest is still the escape's.
+    bool after = false;
+    int entries = 0;
+    auto work = smd::call_cc<int>(
+        [&](auto k) {
+            return k.value(5) | ex::then([&](int x) {
+                       after = true;
+                       return x * 100;
+                   });
+        },
+        [&](auto /*k*/, int x) {
+            ++entries;
+            return ex::just(x);
+        });
+    auto [v] = ex::sync_wait(std::move(work)).value();
+    REQUIRE(v == 5);
+    REQUIRE(after);
+    REQUIRE(entries == 1);
+}
+
+TEST_CASE("re-entrant: k.when as a when_all child drives a loop",
+          "[callcc][reentrant][when]") {
+    int entries = 0;
+    auto work = smd::call_cc<int>([](auto /*k*/) { return ex::just(0); },
+                                  [&](auto k, int n) {
+                                      ++entries;
+                                      return ex::when_all(k.when(n < 4, n + 1),
+                                                          ex::just(n)) |
+                                             ex::then([](int m) { return m; });
+                                  });
+    auto [v] = ex::sync_wait(std::move(work)).value();
+    REQUIRE(v == 4);
+    REQUIRE(entries == 5);
+}
+
+// --- A value type that can only be moved. k(x), k.when(cond, x) and the
+// re-entrant block move the value through. k.value(x) needs it twice, once
+// for the block and once for its own receiver, so it needs a copyable type.
+TEST_CASE("a move-only value is carried by an escape", "[callcc][move_only]") {
+    using ptr = std::unique_ptr<int>;
+    SECTION("k(x)") {
+        auto work = smd::call_cc<ptr>(
+            [](auto k) { return k(std::make_unique<int>(7)); });
+        auto [p] = ex::sync_wait(std::move(work)).value();
+        REQUIRE(*p == 7);
+    }
+    SECTION("k.when(cond, x)") {
+        auto work = smd::call_cc<ptr>([](auto k) {
+            return k.when(true, std::make_unique<int>(7)) |
+                   ex::then([] { return ptr{}; });
+        });
+        auto [p] = ex::sync_wait(std::move(work)).value();
+        REQUIRE(*p == 7);
+    }
+    SECTION("through a re-entered rest") {
+        auto work = smd::call_cc<ptr>(
+            [](auto /*k*/) { return ex::just(std::make_unique<int>(0)); },
+            [](auto k, ptr p) {
+                const int n = *p;
+                return k.when(n < 3, std::make_unique<int>(n + 1)) |
+                       ex::then([n] { return n; });
+            });
+        auto [v] = ex::sync_wait(std::move(work)).value();
+        REQUIRE(v == 3);
+    }
+}
+
+// --- Affinity, on the channels and forms the tests above leave out.
+TEST_CASE("affine: an error from another thread is delivered where the block "
+          "was started",
+          "[callcc][affine][error]") {
+    ex::run_loop loop;
+    std::thread worker{[&] { loop.run(); }};
+    const auto here = std::this_thread::get_id();
+
+    auto fails_on_worker = [&] {
+        return ex::schedule(loop.get_scheduler()) | ex::let_value([] {
+                   return ex::just_error(
+                       std::make_error_code(std::errc::invalid_argument));
+               });
+    };
+
+    SECTION("from the body of a one-shot block") {
+        std::thread::id where;
+        auto work =
+            smd::call_cc<int>([&](auto /*k*/) { return fails_on_worker(); }) |
+            ex::affine | ex::upon_error([&](auto /*err*/) {
+                where = std::this_thread::get_id();
+                return -1;
+            });
+        auto [v] = ex::sync_wait(std::move(work)).value();
+        REQUIRE(v == -1);
+        REQUIRE(where == here);
+    }
+    SECTION("from the body of a re-entrant block, bypassing rest") {
+        std::thread::id where;
+        bool rest_ran = false;
+        auto work =
+            smd::call_cc<int>(
+                [&](auto /*k*/) {
+                    return fails_on_worker() | ex::then([] { return 0; });
+                },
+                [&](auto /*k*/, int x) {
+                    rest_ran = true;
+                    return ex::just(x);
+                }) |
+            ex::affine | ex::upon_error([&](auto /*err*/) {
+                where = std::this_thread::get_id();
+                return -1;
+            });
+        auto [v] = ex::sync_wait(std::move(work)).value();
+        REQUIRE(v == -1);
+        REQUIRE_FALSE(rest_ran);
+        REQUIRE(where == here);
+    }
+    SECTION("from a rest") {
+        std::thread::id where;
+        auto work = smd::call_cc<int>([](auto /*k*/) { return ex::just(0); },
+                                      [&](auto /*k*/, int) {
+                                          return fails_on_worker() |
+                                                 ex::then([] { return 0; });
+                                      }) |
+                    ex::affine | ex::upon_error([&](auto /*err*/) {
+                        where = std::this_thread::get_id();
+                        return -1;
+                    });
+        auto [v] = ex::sync_wait(std::move(work)).value();
+        REQUIRE(v == -1);
+        REQUIRE(where == here);
+    }
+
+    loop.finish();
+    worker.join();
+}
+
+TEST_CASE("affine: an outer stop request still ends the block between shots",
+          "[callcc][affine][reentrant][cancel]") {
+    ex::inplace_stop_source outer;
+    int entries = 0;
+    auto work = smd::call_cc<int>([](auto /*k*/) { return ex::just(0); },
+                                  [&](auto k, int n) {
+                                      ++entries;
+                                      if (n == 5) {
+                                          outer.request_stop();
+                                      }
+                                      return k.when(true, n + 1) |
+                                             ex::then([] { return 0; });
+                                  }) |
+                ex::affine;
+    auto stoppable = ex::write_env(
+        std::move(work), ex::prop{ex::get_stop_token, outer.get_token()});
+    REQUIRE_FALSE(ex::sync_wait(std::move(stoppable)).has_value());
+    REQUIRE(entries == 6);
+}
+
+TEST_CASE("affine: call_cc_void and k.value are affined like any block",
+          "[callcc][affine]") {
+    ex::run_loop loop;
+    std::thread worker{[&] { loop.run(); }};
+    const auto here = std::this_thread::get_id();
+
+    SECTION("call_cc_void") {
+        std::thread::id where;
+        auto work = smd::call_cc_void([&](auto escape) {
+                        return ex::schedule(loop.get_scheduler()) |
+                               ex::let_value([escape] { return escape(); });
+                    }) |
+                    ex::affine | ex::then([&](std::monostate) {
+                        where = std::this_thread::get_id();
+                    });
+        REQUIRE(ex::sync_wait(std::move(work)).has_value());
+        REQUIRE(where == here);
+    }
+    SECTION("k.value") {
+        std::thread::id where;
+        auto work = smd::call_cc<int>([&](auto k) {
+                        return ex::schedule(loop.get_scheduler()) |
+                               ex::let_value([k] { return k.value(9); });
+                    }) |
+                    ex::affine | ex::then([&](int v) {
+                        where = std::this_thread::get_id();
+                        return v;
+                    });
+        auto [v] = ex::sync_wait(std::move(work)).value();
+        REQUIRE(v == 9);
+        REQUIRE(where == here);
+    }
+
+    loop.finish();
+    worker.join();
+}
+
+TEST_CASE("affine: an lvalue block is copied, and both run",
+          "[callcc][affine]") {
+    auto one_shot = smd::call_cc<int>([](auto k) { return k(1); });
+    auto one_shot_affine = one_shot.affine();
+    auto [a] = ex::sync_wait(std::move(one_shot)).value();
+    auto [b] = ex::sync_wait(std::move(one_shot_affine)).value();
+    REQUIRE(a == 1);
+    REQUIRE(b == 1);
+
+    auto reentrant = smd::call_cc<int>([](auto /*k*/) { return ex::just(0); },
+                                       [](auto k, int n) {
+                                           return k.when(n < 3, n + 1) |
+                                                  ex::then([n] { return n; });
+                                       });
+    auto reentrant_affine = reentrant.affine();
+    auto [c] = ex::sync_wait(std::move(reentrant)).value();
+    auto [d] = ex::sync_wait(std::move(reentrant_affine)).value();
+    REQUIRE(c == 3);
+    REQUIRE(d == 3);
+}
+
+// --- Coroutines. A task body reads like the Haskell do-block: an escape is
+// awaited, and the coroutine is abandoned when it is taken.
+namespace {
+ex::task<int> awaits_an_escape(smd::escape_fn<int> k, bool &after) {
+    co_await k(7);
+    after = true;
+    co_return 0;
+}
+
+// safeDouble n = callCC $ \k -> do { when (n < 0) (k (-1)); return (n * 2) }
+ex::task<int> safe_double_body(smd::escape_fn<int> k, int n) {
+    co_await k.when(n < 0, -1);
+    co_return n * 2;
+}
+
+ex::task<int> awaits_a_one_shot_block(ex::run_loop &loop,
+                                      std::thread::id &resumed) {
+    int v = co_await smd::call_cc<int>([&](auto k) {
+        return ex::schedule(loop.get_scheduler()) |
+               ex::let_value([k] { return k(7); });
+    });
+    resumed = std::this_thread::get_id();
+    co_return v;
+}
+
+// A loop written as a coroutine rest: each pass awaits the jump back.
+ex::task<int> counts_up(smd::escape_fn<int> k, int n, int &passes) {
+    ++passes;
+    co_await k.when(n < 3, n + 1);
+    co_return n;
+}
+} // namespace
+
+TEST_CASE("task: an escape awaited in a coroutine body abandons the coroutine",
+          "[callcc][task]") {
+    bool after = false;
+    auto work =
+        smd::call_cc<int>([&](auto k) { return awaits_an_escape(k, after); });
+    auto [v] = ex::sync_wait(std::move(work)).value();
+    REQUIRE(v == 7);
+    REQUIRE_FALSE(after);
+}
+
+TEST_CASE("task: when cond (k x) awaited in a coroutine body",
+          "[callcc][task][when]") {
+    auto safe_double = [](int n) {
+        return smd::call_cc<int>(
+            [n](auto k) { return safe_double_body(k, n); });
+    };
+    auto [a] = ex::sync_wait(safe_double(21)).value();
+    auto [b] = ex::sync_wait(safe_double(-5)).value();
+    REQUIRE(a == 42);
+    REQUIRE(b == -1);
+}
+
+TEST_CASE("task: a one-shot block awaited in a task resumes the task where "
+          "it was",
+          "[callcc][task][affine]") {
+    ex::run_loop loop;
+    std::thread worker{[&] { loop.run(); }};
+    const auto here = std::this_thread::get_id();
+
+    std::thread::id resumed;
+    auto [v] = ex::sync_wait(awaits_a_one_shot_block(loop, resumed)).value();
+
+    loop.finish();
+    worker.join();
+    REQUIRE(v == 7);
+    REQUIRE(resumed == here);
+}
+
+TEST_CASE("task: a coroutine as rest is re-entered as a new coroutine",
+          "[callcc][task][reentrant]") {
+    int passes = 0;
+    auto work = smd::call_cc<int>(
+        [](auto /*k*/) { return ex::just(0); },
+        [&](auto k, int n) { return counts_up(k, n, passes); });
+    auto [v] = ex::sync_wait(std::move(work)).value();
+    REQUIRE(v == 3);
+    REQUIRE(passes == 4);
 }

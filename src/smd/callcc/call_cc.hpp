@@ -70,6 +70,24 @@ namespace ex = ::beman::execution;
 namespace callcc_detail {
 
 // ---------------------------------------------------------------------------
+// destroy_exactly -- ends the lifetime of an operation state that a block
+// constructed in its own storage. The object is exactly a T, so the call is
+// qualified, which makes it a non-virtual call. An operation state may have
+// virtual functions and no virtual destructor, as a coroutine task's does,
+// and clang warns about an unqualified call on one, even from inside
+// std::destroy_at. MSVC has no such warning, and does not find a destructor
+// named through an alias of a class template specialization.
+// ---------------------------------------------------------------------------
+template <class T>
+void destroy_exactly(T &object) noexcept {
+#if defined(_MSC_VER) && !defined(__clang__)
+    object.~T();
+#else
+    object.T::~T();
+#endif
+}
+
+// ---------------------------------------------------------------------------
 // Escape sink — a tiny interface type-erased on ValueType only (not on the
 // outer receiver). This lets escape_factory/escape_sender depend solely on
 // ValueType, so call_cc_sender can name the inner sender type (and thus derive
@@ -454,7 +472,7 @@ struct call_cc_op_state {
 
     ~call_cc_op_state() {
         if (started) {
-            inner_storage.op.~InnerOpStateType();
+            destroy_exactly(inner_storage.op);
         }
     }
 
@@ -763,9 +781,9 @@ struct reentrant_op_state final : escape_sink<ValueType> {
     void end_shot() noexcept {
         stop_callback.reset();
         if (live == shot_kind::body) {
-            shot_storage.body.~BodyOpStateType();
+            destroy_exactly(shot_storage.body);
         } else if (live == shot_kind::rest) {
-            shot_storage.rest.~RestOpStateType();
+            destroy_exactly(shot_storage.rest);
         }
         live = shot_kind::none;
         stop_source.reset();
