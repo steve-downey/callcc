@@ -24,12 +24,8 @@ callCC :: ((a -> ContT r m b) -> ContT r m a) -> ContT r m a
 Senders and receivers *are* continuation-passing style — a receiver is the
 continuation a sender will eventually invoke — so there is a natural
 isomorphism between the continuation monad and the sender/receiver model. That
-correspondence is what makes a sender-based `call_cc` possible at all. The
-long-form derivation in `docs/` is an AI-generated research report; I used it to
-explore the theory and sharpen the plan before writing the code, not as a spec
-the code was checked against. Read it as background, not gospel.
-It covers only the escape-only form.
-The re-entrant form, scheduler affinity and the coroutine use came later, and this README and the comments in `call_cc.hpp` are where they are described.
+correspondence is what makes a sender-based `call_cc` possible at all.
+This README and the comments in `call_cc.hpp` are where the design is described.
 
 ## What it can be used for
 
