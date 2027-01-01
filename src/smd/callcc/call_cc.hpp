@@ -305,6 +305,11 @@ struct void_escape_factory {
         return inner(std::monostate{});
     }
 
+    // when cond k
+    auto when(bool cond) const -> escape_when_sender<std::monostate> {
+        return inner.when(cond, std::monostate{});
+    }
+
     auto value() const -> value_escape_sender<std::monostate> {
         return inner.value(std::monostate{});
     }

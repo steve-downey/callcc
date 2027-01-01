@@ -1116,6 +1116,51 @@ TEST_CASE("call_cc_void escape completion", "[callcc][void]") {
     REQUIRE(v == std::monostate{});
 }
 
+TEST_CASE("call_cc_void: when(true) escapes and skips what follows",
+          "[callcc][void][when]") {
+    int steps = 0;
+    auto work = smd::call_cc_void([&](auto escape) {
+        return escape.when(true) | ex::then([&] {
+                   ++steps;
+                   return std::monostate{};
+               });
+    });
+    auto [v] = ex::sync_wait(std::move(work)).value();
+    REQUIRE(v == std::monostate{});
+    REQUIRE(steps == 0);
+}
+
+TEST_CASE("call_cc_void: when(false) carries on", "[callcc][void][when]") {
+    int steps = 0;
+    auto work = smd::call_cc_void([&](auto escape) {
+        return escape.when(false) | ex::then([&] {
+                   ++steps;
+                   return std::monostate{};
+               });
+    });
+    auto [v] = ex::sync_wait(std::move(work)).value();
+    REQUIRE(v == std::monostate{});
+    REQUIRE(steps == 1);
+}
+
+TEST_CASE("call_cc_void: when is a valid when_all child",
+          "[callcc][void][when]") {
+    bool sibling_ran = false;
+    bool after_ran = false;
+    auto work = smd::call_cc_void([&](auto escape) {
+        return ex::when_all(ex::just() | ex::then([&] { sibling_ran = true; }),
+                            escape.when(true)) |
+               ex::then([&] {
+                   after_ran = true;
+                   return std::monostate{};
+               });
+    });
+    auto [v] = ex::sync_wait(std::move(work)).value();
+    REQUIRE(v == std::monostate{});
+    REQUIRE(sibling_ran);
+    REQUIRE_FALSE(after_ran);
+}
+
 TEST_CASE("call_cc_from deduces ValueType from parameter annotation",
           "[callcc][deduction]") {
     auto work = smd::call_cc_from(
