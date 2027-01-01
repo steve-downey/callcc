@@ -169,6 +169,9 @@ The task affines it, so the coroutine resumes on its own scheduler whichever thr
 - **`escape` belongs to its block.**
   It points into the block's operation state and must not outlive it.
   Starting an escape after the block has completed is a hardened precondition violation: a contract assertion where the compiler has C++26 contracts, and a call to `std::terminate` elsewhere.
+  gcc 16 in C++26 mode compiles the contract assertion whether or not `-fcontracts` is given, and links the default violation handler only with it.
+  Pass `-fcontracts`, or define `SMD_CALLCC_NO_CONTRACTS` to get the `std::terminate` form.
+  `make TOOLCHAIN=gcc-16-contracts` builds and tests the contract form.
   With the one-argument form the block has completed when its body has, so that form cannot re-enter.
 - **One escape per shot.**
   The first escape started while a body or a `rest` is running wins, and later ones are ignored.
