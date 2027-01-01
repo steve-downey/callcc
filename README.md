@@ -118,7 +118,7 @@ In the two-argument form it moves every later `rest` there as well, because a sh
 Both forms of `call_cc` customize it:
 
 ```cpp
-smd::call_cc<int>(body, rest) | ex::affine()
+smd::call_cc<int>(body, rest) | ex::affine
 ```
 
 A block completes where its last shot does, so the affined block is the same block with every shot affined: the body, and each `rest`.
