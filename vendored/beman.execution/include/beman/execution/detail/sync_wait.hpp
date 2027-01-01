@@ -87,11 +87,8 @@ struct sync_wait_receiver {
     auto set_stopped() && noexcept -> void { this->state->loop.finish(); }
     template <typename... Args>
     auto set_value(Args&&... args) && noexcept -> void {
-        try {
-            this->state->result.emplace(::std::forward<Args>(args)...);
-        } catch (...) {
-            this->state->error = ::std::current_exception();
-        }
+        BEMAN_EXECUTION_TRY { this->state->result.emplace(::std::forward<Args>(args)...); }
+        BEMAN_EXECUTION_CATCH(...) { this->state->error = ::std::current_exception(); }
         this->state->loop.finish();
     }
 
@@ -110,7 +107,7 @@ struct sync_wait_t {
 
         state.loop.run();
         if (state.error) {
-            ::std::rethrow_exception(state.error);
+            BEMAN_EXECUTION_RETHROW(state.error);
         }
         return ::std::move(state.result);
     }
@@ -138,7 +135,7 @@ namespace beman::execution {
 using sync_wait_t = ::beman::execution::detail::sync_wait_t;
 /*!
  * \brief <code>sync_wait(_sender_)</code> starts <code>_sender_</code> and waits for its completion.
- * \headerfile beman/execution/execution.hpp <beman/execution/execution.hpp>
+ * \headerfile beman/execution.hpp <beman/execution.hpp>
  *
  * \details
  * `sync_wait` is a callable object of type `sync_wait_t`. Invoking
@@ -173,7 +170,7 @@ using sync_wait_t = ::beman::execution::detail::sync_wait_t;
  * of the program represented by <code>_sender_</code>.
  *
  * <pre example="doc-sync_wait.cpp">
- * #include <beman/execution/execution.hpp>
+ * #include <beman/execution.hpp>
  * #include <cassert>
  *
  * int main() {

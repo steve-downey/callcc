@@ -12,6 +12,7 @@ sender adaptor built directly on [`beman::execution`](https://github.com/bemanpr
 factory; calling that factory with a `ValueType` value produces an escape sender
 which, when started anywhere in the graph, performs a cooperative early exit
 and makes the whole `call_cc` block complete with that value.
+`smd::call_cc<ValueType>(body, rest)` is the re-entrant form: an escape runs `rest(k, x)` again as a new operation state.
 
 When spec text, tests, or a directive reference a `std::` P2300 symbol that
 libstdc++ doesn't yet ship (e.g. `std::inplace_stop_source`,
@@ -20,7 +21,20 @@ directly — that is the canonical P2300 implementation, not a workaround.
 
 ## Architecture
 
-- **`smd::call_cc<V>(f)`** — the single public entry point in `call_cc.hpp`.
+- **`smd::call_cc<V>(body)`** — the one-shot form, in `call_cc.hpp`.
+  The continuation is the receiver, so it is used once: `k(x)` escapes, and `k.when(cond, x)` escapes conditionally.
+- **`smd::call_cc<V>(body, rest)`** — the re-entrant form, in the same header.
+  The continuation is `rest`, a function returning a sender.
+  An escape drains what is running and connects `rest(k, x)` into the same storage.
+  The next shot is started from inside the completion of the one it replaces.
+  All re-entry state is in the operation state: no `thread_local`, and nothing else outside what the sender model can see.
+- **The escape factory `k`** — `k(x)` escapes on the stopped channel, and `k.when(cond, x)` does so conditionally.
+  `k.value(x)` escapes and also completes its own receiver with `x`, so it can be a `when_all` child; it needs a copyable `ValueType`.
+  `smd::escape_fn<V>` names the factory's type, for a lambda parameter or a coroutine parameter.
+- **`call_cc_void(f)` and `call_cc_from(f)`** — conveniences over the one-shot form: no value, and `ValueType` deduced from an `escape_fn<V>` parameter.
+- **Coroutines** — an escape can be awaited in an `ex::task`, and a task can be the body or the `rest`.
+- **`cont.test.hpp`** — Haskell's `ContT` transcribed over senders, as a test oracle.
+  It is not in the interface header set and is not installed.
 - **`smd::callcc_detail::`** — ADL-isolated home for all custom senders,
   receivers, and operation states. Nothing in here leaks into
   `beman::execution`'s namespace.
@@ -35,6 +49,9 @@ Key design properties of the implementation:
   the local stop-token environment), unioned with `set_value_t(V)` and
   `set_error_t(exception_ptr)`.
 - **No heap allocation:** shared state lives by value in the operation state.
+- **Scheduler affinity:** both senders have an `affine()` member, which `ex::affine` finds, and it affines every shot.
+  The escape senders have none, on purpose, so that under `affine` every re-entry goes through the start scheduler.
+- **Hardened precondition:** starting an escape after its block has completed is checked in every build, through `SMD_CALLCC_HARDENED_PRECONDITION`.
 
 ## Layout
 
@@ -43,6 +60,8 @@ Merged/Pitchfork layout: headers, source, and tests are **co-located** under
 `src/smd/callcc/call_cc.test.cpp`). The include root is `src`, so the header
 is included as `<smd/callcc/call_cc.hpp>`. Tests use **Catch2 v3**
 (`TEST_CASE`/`REQUIRE`).
+The tests tagged `[law]` name the Haskell `callCC` equation each one checks, and compare against the oracle where it can express the program.
+A change to `call_cc` keeps them passing.
 
 ## Build & test
 

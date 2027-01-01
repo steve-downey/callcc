@@ -6,6 +6,8 @@ foreach(
     callcc_early_return
     callcc_exception
     callcc_deep_escape
+    callcc_reentry
+    callcc_coroutine
     callcc_when_all
     callcc_void_escape
 )

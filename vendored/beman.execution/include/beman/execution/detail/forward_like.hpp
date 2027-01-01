@@ -65,12 +65,12 @@ auto own_forward_like(U&& u) noexcept -> decltype(auto) {
 
 /*!
  * \brief Helper function to forward a subobject (in case the standard library version is unavailable)
- * \headerfile beman/execution/execution.hpp <beman/execution/execution.hpp>
+ * \headerfile beman/execution.hpp <beman/execution.hpp>
  * \internal
  */
 template <typename T, typename U>
 auto forward_like(U&& u) noexcept -> decltype(auto) {
-#if 202207 <= disabled__cpp_lib_forward_like
+#if __cpp_lib_forward_like
     return ::std::forward_like<T>(::std::forward<U>(u));
 #else
     return ::beman::execution::detail::forward_like_helper<T>::forward(::std::forward<U>(u));

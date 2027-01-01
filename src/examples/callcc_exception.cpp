@@ -8,12 +8,20 @@
 // is the `throw` — it abandons the local continuation and jumps to the
 // boundary with a recovery value.
 //
-// Here the escape is taken *conditionally*. The decision rides the error
-// completion channel: a stage throws on bad input, `let_error` is the handler,
-// and the handler escapes with a recovery value. On good input the value
-// channel simply flows through untouched. (The branches stay type-stable
-// because they live on different completion channels — value vs. error — rather
-// than being two different sender types out of one factory.)
+// The escape is taken *conditionally*, and there are two ways to say that.
+//
+// The first is Haskell's `when`:
+//
+//     safeDouble n = callCC $ \raise -> do
+//         when (n < 0) (raise (-1))
+//         return (n * 2)
+//
+// `raise.when(cond, v)` is that line. It escapes if `cond` holds and
+// otherwise completes with no value, so the pipeline carries on.
+//
+// The second lets a real C++ exception make the decision. A stage throws on
+// bad input, `let_error` is the handler, and the handler escapes with the
+// recovery value. On good input the value channel flows through untouched.
 
 #include <smd/callcc/call_cc.hpp>
 
@@ -25,9 +33,19 @@
 
 namespace ex = ::beman::execution;
 
-// safe_double(n) doubles n, but "throws" for negatives and recovers via an
-// escape to -1 — exactly the throw/catch shape, expressed with call_cc.
+// when (n < 0) (raise (-1)); return (n * 2)
+// c5c16274-e079-450b-9aa1-55f276d6b01a
 int safe_double(int n) {
+    auto work = smd::call_cc<int>([n](auto raise) {
+        return raise.when(n < 0, -1) | ex::then([n] { return n * 2; });
+    });
+    auto [result] = ex::sync_wait(std::move(work)).value();
+    return result;
+}
+// c5c16274-e079-450b-9aa1-55f276d6b01a end
+
+// The same function with a thrown exception as the condition.
+int safe_double_catching(int n) {
     auto work = smd::call_cc<int>([n](auto raise) {
         return ex::just(n) |
                ex::then([](int x) -> int {
@@ -45,7 +63,12 @@ int safe_double(int n) {
 }
 
 int main() {
-    std::println("safe_double(21)  = {}", safe_double(21)); // 42 (value path)
+    std::println("safe_double(21)  = {}", safe_double(21)); // 42 (ran on)
     std::println("safe_double(-5)  = {}", safe_double(-5)); // -1 (escaped)
-    std::println("safe_double(0)   = {}", safe_double(0));  // 0  (value path)
+    std::println("safe_double(0)   = {}", safe_double(0));  // 0  (ran on)
+
+    std::println("safe_double_catching(21) = {}",
+                 safe_double_catching(21)); // 42 (value path)
+    std::println("safe_double_catching(-5) = {}",
+                 safe_double_catching(-5)); // -1 (escaped)
 }

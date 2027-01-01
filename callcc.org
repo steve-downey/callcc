@@ -2,8 +2,8 @@
 #+OPTIONS: ':nil *:t -:t ::t <:t H:4 \n:nil ^:nil arch:headline author:t
 #+OPTIONS: email:nil f:t inline:t num:nil p:nil pri:nil prop:nil stat:t tags:t
 #+OPTIONS: tasks:t tex:t timestamp:t title:t toc:nil todo:t |:t
-#+TITLE: Transclusion Examples
-#+SUBTITLE: A Case Study
+#+TITLE: Sender CallCC
+#+SUBTITLE: callCC for std::execution senders
 #+date: {{{modification-time(%Y-%m-%d, VC)}}}
 #+AUTHOR: Steve Downey
 #+EMAIL: sdowney@gmail.com
@@ -34,24 +34,43 @@
 #+LATEX_HEADER:
 #+STARTUP: showall
 
-* Examples of Transclusion
-** Declaration of the ~name~ function
-#+transclude: [[file:./src/smd/callcc/callcc.hpp::44cc988c-7353-43aa-a7d3-8840f92371a6]]  :lines 2- :src cpp :end "44cc988c-7353-43aa-a7d3-8840f92371a6 end"
+* Sender CallCC
+** The one-shot form
+The continuation is the receiver, which is completed once.
+#+transclude: [[file:src/smd/callcc/call_cc.hpp::7bf0bd50-45fa-4b39-9724-a2f594bf5442]]  :lines 2- :src cpp :end "7bf0bd50-45fa-4b39-9724-a2f594bf5442 end"
 
-** Definition of the ~name~ function
-#+transclude: [[file:src/smd/callcc/callcc.cpp::a66dec0e-e5cc-44b5-b9f1-bbed787c3d44]]  :lines 2- :src cpp :end "a66dec0e-e5cc-44b5-b9f1-bbed787c3d44 end"
+** The equation it satisfies
+#+transclude: [[file:src/smd/callcc/call_cc.test.cpp::12490cba-57bc-4c64-b1a7-edfa096ec4c7]]  :lines 2- :src cpp :end "12490cba-57bc-4c64-b1a7-edfa096ec4c7 end"
 
-** Testing the ~name~ function
-#+transclude: [[file:src/smd/callcc/callcc.test.cpp::03013d1f-bcc1-4d3e-9701-3ed1a15c6370]]  :lines 2- :src cpp :end "03013d1f-bcc1-4d3e-9701-3ed1a15c6370 end"
+** Early return
+#+transclude: [[file:src/examples/callcc_early_return.cpp::8e2026b6-d439-4577-b36d-38f7de2bfb2a]]  :lines 2- :src cpp :end "8e2026b6-d439-4577-b36d-38f7de2bfb2a end"
 
-** Saying hello with the ~name~ function
-#+transclude: [[file:src/examples/hello.cpp::710c39c6-c7e1-403f-a9f0-9f8ecf890dc9]]
-:lines 2- :src cpp :end "710c39c6-c7e1-403f-a9f0-9f8ecf890dc9 end"
+** Conditional escape
+#+transclude: [[file:src/examples/callcc_exception.cpp::c5c16274-e079-450b-9aa1-55f276d6b01a]]  :lines 2- :src cpp :end "c5c16274-e079-450b-9aa1-55f276d6b01a end"
 
-** The Transclusion for the example above
-#+begin_src org
-#+transclude: [[file:src/examples/hello.cpp::710c39c6-c7e1-403f-a9f0-9f8ecf890dc9]] :lines 2- :src cpp :end "710c39c6-c7e1-403f-a9f0-9f8ecf890dc9 end"
-#+end_src
+** The re-entrant form
+The continuation is ~rest~, a function that returns a sender, which can be called again.
+#+transclude: [[file:src/smd/callcc/call_cc.hpp::3411de17-a47e-4626-81d8-9079ed469801]]  :lines 2- :src cpp :end "3411de17-a47e-4626-81d8-9079ed469801 end"
+
+** Checked against ContT
+#+transclude: [[file:src/smd/callcc/call_cc.test.cpp::fbefc060-0c90-471e-a52f-c8e0a61ee9b7]]  :lines 2- :src cpp :end "fbefc060-0c90-471e-a52f-c8e0a61ee9b7 end"
+
+** Re-entering the continuation
+#+transclude: [[file:src/examples/callcc_reentry.cpp::266cb577-f932-44a0-a4a3-e7f4f0d6201b]]  :lines 2- :src cpp :end "266cb577-f932-44a0-a4a3-e7f4f0d6201b end"
+
+** Retry
+#+transclude: [[file:src/examples/callcc_reentry.cpp::bcdc0662-0977-4914-945e-3f30499c49d8]]  :lines 2- :src cpp :end "bcdc0662-0977-4914-945e-3f30499c49d8 end"
+
+** Scheduler affinity
+~ex::affine(block)~ is the same block with every shot affined.
+#+transclude: [[file:src/smd/callcc/call_cc.hpp::e6a0f3d1-7c48-4b2e-9a15-d83b5c7f2046]]  :lines 2- :src cpp :end "e6a0f3d1-7c48-4b2e-9a15-d83b5c7f2046 end"
+
+** The do-block
+A coroutine body awaits the escape.
+#+transclude: [[file:src/examples/callcc_coroutine.cpp::0b8d5c2e-6f1a-4e0b-9d3c-5a7e2f4b1c90]]  :lines 2- :src cpp :end "0b8d5c2e-6f1a-4e0b-9d3c-5a7e2f4b1c90 end"
+
+** A coroutine as the continuation
+#+transclude: [[file:src/examples/callcc_coroutine.cpp::4c1e7a90-3b52-4d68-8f0e-a2d9c6b31e57]]  :lines 2- :src cpp :end "4c1e7a90-3b52-4d68-8f0e-a2d9c6b31e57 end"
 
 
 # Local Variables:
