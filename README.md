@@ -171,6 +171,9 @@ The scheduler comes from the environment and the hop is a `continues_on`, so not
   `sync_wait`) to accept the block. Ensure both paths produce the same type,
   or use different completion channels (see `callcc_exception.cpp`, where the
   escape fires from `let_error` and the normal path flows through `set_value`).
+- **gcc 15 or later.**
+  gcc 14 stops with an internal compiler error in the vendored `beman.execution`, in its `transform_sender.hpp`.
+  CI builds with gcc 15, clang 19 to 22, Apple clang and MSVC.
 
 ## Examples
 

@@ -20,7 +20,7 @@ jobs:
     name: Test System Compiler with Makefile
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/bemanproject/testingcontainers-gcc:14@sha256:f7b898e2deb9b470fa47991c5fd37deb151348c1340921c1bf53a731d263e55f # ratchet:ghcr.io/bemanproject/testingcontainers-gcc:14
+      image: ghcr.io/bemanproject/infra-containers-gcc:15@sha256:a3a857b88b3cdf41c1711c0ab47cc0106c31876fd388924f97ee4c98695a86cb # ratchet:ghcr.io/bemanproject/infra-containers-gcc:15
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -39,16 +39,11 @@ jobs:
       - name: Install system tools
         shell: bash
         run: |
-          sudo apt update
-          sudo apt -y install build-essential gcc-14 g++-14 ccache jq
-          sudo update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-14 100 \
-            --slave /usr/bin/g++ g++ /usr/bin/g++-14 \
-            --slave /usr/bin/gcov gcov /usr/bin/gcov-14
-          sudo update-alternatives --install /usr/bin/cc cc /usr/bin/gcc-14  100
-          sudo update-alternatives --install /usr/bin/c++ c++ /usr/bin/g++-14 100
-          sudo update-alternatives --set gcc  /usr/bin/gcc-14
-          sudo update-alternatives --set cc  /usr/bin/gcc-14
-          sudo update-alternatives --set c++  /usr/bin/g++-14
+          # The image runs as root and its compiler, gcc 15, is already
+          # the system cc and c++.
+          apt update
+          apt -y install ccache jq
+          c++ --version
 
       - name: Configure Environment
         shell: bash
