@@ -28,6 +28,8 @@ correspondence is what makes a sender-based `call_cc` possible at all. The
 long-form derivation in `docs/` is an AI-generated research report; I used it to
 explore the theory and sharpen the plan before writing the code, not as a spec
 the code was checked against. Read it as background, not gospel.
+It covers only the escape-only form.
+The re-entrant form, scheduler affinity and the coroutine use came later, and this README and the comments in `call_cc.hpp` are where they are described.
 
 ## What it can be used for
 
@@ -38,6 +40,7 @@ the code was checked against. Read it as background, not gospel.
   skipping every intervening stage.
 - **Loops and retry**: jump back into the continuation and run it again.
   This takes the two-argument form, for the reason in the next section.
+- **Do-blocks**: write the body as a coroutine and `co_await` the escape, as a Haskell `callCC` block is written in do-notation.
 
 ## Which continuation
 
@@ -123,9 +126,43 @@ Each shot then completes on the start scheduler, so the next one is started ther
 A shot known to complete where it started, such as `just(x) | then(f)`, is not rescheduled.
 A coroutine `ex::task` passes whatever it awaits through `ex::affine`, so a block awaited in a task is affined shot by shot without being asked.
 
+In `beman::execution`, `just`, `just_error`, `just_stopped` and `read_env` are known to complete where they start.
+`then`, `upon_error`, `upon_stopped`, `write_env`, `into_variant`, `stopped_as_error`, `stopped_as_optional`, `bulk` and `when_all` pass the question on to their children.
+Anything else, `let_value` included, is rescheduled.
+
 An escape is not marked that way, on purpose.
 Under `affine` every re-entry goes through the scheduler, so a loop of escapes runs at one stack depth unless that scheduler is `inline_scheduler`.
 The scheduler comes from the environment and the hop is a `continues_on`, so nothing here is hidden from the sender model.
+
+## In a coroutine
+
+A Haskell `callCC` block is usually written in do-notation:
+
+```haskell
+safeDouble n = callCC $ \k -> do
+    when (n < 0) (k (-1))
+    return (n * 2)
+```
+
+A coroutine `ex::task` is how a do-block over senders is written in C++, with each `co_await` a bind.
+An escape is a sender, so it can be awaited:
+
+```cpp
+ex::task<int> safe_double_body(smd::escape_fn<int> k, int n) {
+    co_await k.when(n < 0, -1);
+    co_return n * 2;
+}
+
+auto safe_double = smd::call_cc<int>([n](auto k) { return safe_double_body(k, n); });
+```
+
+When an awaited escape is taken, the coroutine is abandoned at that `co_await`.
+The task completes stopped, its frame is destroyed, and the block delivers the escaped value.
+A coroutine can also be the `rest` of the two-argument form, and re-entering it runs a new coroutine in the place of the one that jumped.
+Each pass allocates a coroutine frame, where a `rest` built from sender adaptors allocates nothing.
+
+A block can be awaited from a task as well.
+The task affines it, so the coroutine resumes on its own scheduler whichever thread the escape was taken on.
 
 ## Limits
 
@@ -147,6 +184,9 @@ The scheduler comes from the environment and the hop is a `continues_on`, so not
   Use `escape.when(cond, v)` for a conditional.
   As a `when_all` child, use `escape.value(v)`: it advertises `set_value_t(ValueType)` and completes its own receiver with `v` while still triggering the escape (see `callcc_when_all.cpp`).
   The work after an `escape.value(v)` therefore carries on until it observes the stop request, where the work after `escape(v)` is abandoned at once.
+  That makes `escape.value(v)` a convenience with no Haskell counterpart: `k x` never returns to the code that called it.
+  It also needs the value twice, once for the block and once for its own receiver, so `ValueType` has to be copyable to use it.
+  `escape(v)`, `escape.when(cond, v)` and the two-argument form only move the value.
 - **Synchronous shots nest on the stack.**
   The next shot is started from inside the completion of the one it replaces, and all of the block's state is in its operation state.
   A `rest` that completes inside its own `start()` therefore starts its successor further down the same stack.
@@ -162,6 +202,9 @@ The scheduler comes from the environment and the hop is a `continues_on`, so not
   - `call_cc_from(f)` — deduces `ValueType` from a typed parameter:
     `call_cc_from([](smd::escape_fn<int> escape) { ... })`. Only works for
     non-generic lambdas.
+
+  Both wrap the one-argument form.
+  The two-argument form has no such variants, and the escape that `call_cc_void` hands out has no `when`.
 - **Cancellation is cooperative.** Abandoned work is asked to stop via stop
   tokens; inner work that ignores its stop token is not forcibly interrupted —
   the block waits for it to finish. This matches P2300's design philosophy:
@@ -174,7 +217,7 @@ The scheduler comes from the environment and the hop is a `continues_on`, so not
 
 ## Examples
 
-Six runnable demonstrations live in [`src/examples/`](./src/examples). Build
+Seven runnable demonstrations live in [`src/examples/`](./src/examples). Build
 them with `make TOOLCHAIN=gcc-16` (or your toolchain of choice) and run the
 binaries from the build tree.
 
@@ -191,6 +234,8 @@ binaries from the build tree.
 - **`callcc_reentry.cpp` — re-entering the continuation.**
   A counting loop written as a jump back into the continuation, and a retry whose failure handler jumps back with the next attempt number.
   Both use `call_cc<int>(body, rest)`.
+- **`callcc_coroutine.cpp` — the do-block.**
+  The body and the `rest` written as coroutines that `co_await` the escape, and a block awaited from inside a task.
 - **`callcc_when_all.cpp` — value-channel escape in `when_all`.** Uses
   `escape.value(v)` as a `when_all` child, demonstrating the value-channel
   escape that satisfies `when_all`'s completion-signature constraint.
