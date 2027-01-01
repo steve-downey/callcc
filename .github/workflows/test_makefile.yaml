@@ -44,6 +44,9 @@ jobs:
           apt update
           apt -y install ccache jq
           c++ --version
+          # The checkout belongs to the runner's user, not to root, and git
+          # refuses to work in it until it is marked safe.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Configure Environment
         shell: bash
