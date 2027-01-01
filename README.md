@@ -90,6 +90,7 @@ factory**; calling `escape(v)` yields a sender that, when started anywhere in
 your graph, performs the early exit and makes the whole `call_cc` block complete
 with `v`.
 `escape.when(cond, v)` is Haskell's `when cond (escape v)`: it escapes if `cond` holds, and otherwise completes with no value so the pipeline carries on.
+The escape that `call_cc_void` hands out carries no value, so there it is `escape.when(cond)`.
 `smd::call_cc<ValueType>(f, rest)` is the re-entrant form described above.
 Concretely it:
 
@@ -204,7 +205,7 @@ The task affines it, so the coroutine resumes on its own scheduler whichever thr
     non-generic lambdas.
 
   Both wrap the one-argument form.
-  The two-argument form has no such variants, and the escape that `call_cc_void` hands out has no `when`.
+  The two-argument form has no such variants.
 - **Cancellation is cooperative.** Abandoned work is asked to stop via stop
   tokens; inner work that ignores its stop token is not forcibly interrupted —
   the block waits for it to finish. This matches P2300's design philosophy:
