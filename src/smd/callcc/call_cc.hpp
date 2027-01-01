@@ -234,6 +234,11 @@ struct escape_when_sender {
 // set_value_t(ValueType) instead of set_stopped_t(). This makes the escape
 // composable in positions that require a value completion (e.g. as a when_all
 // child).
+//
+// It has no Haskell counterpart. `k x` never returns to the code that called
+// it, where the work after k.value(x) runs on with x until it observes the
+// stop request. The value is needed twice, once for the block and once for
+// the local receiver, so ValueType has to be copyable.
 // ---------------------------------------------------------------------------
 template <class ValueType, class LocalReceiver>
 struct value_escape_op_state {
@@ -400,6 +405,7 @@ struct stop_forwarder {
 // under affine every re-entry goes through the scheduler, so a loop of
 // escapes runs at one stack depth unless that scheduler is inline.
 // ---------------------------------------------------------------------------
+// e6a0f3d1-7c48-4b2e-9a15-d83b5c7f2046
 template <class F>
 struct affined {
     F func;
@@ -410,6 +416,7 @@ struct affined {
         return ex::affine(func(std::forward<Args>(args)...));
     }
 };
+// e6a0f3d1-7c48-4b2e-9a15-d83b5c7f2046 end
 
 // Affining twice is affining once.
 template <class F>

@@ -61,6 +61,17 @@ The continuation is ~rest~, a function that returns a sender, which can be calle
 ** Retry
 #+transclude: [[file:src/examples/callcc_reentry.cpp::bcdc0662-0977-4914-945e-3f30499c49d8]]  :lines 2- :src cpp :end "bcdc0662-0977-4914-945e-3f30499c49d8 end"
 
+** Scheduler affinity
+~ex::affine(block)~ is the same block with every shot affined.
+#+transclude: [[file:src/smd/callcc/call_cc.hpp::e6a0f3d1-7c48-4b2e-9a15-d83b5c7f2046]]  :lines 2- :src cpp :end "e6a0f3d1-7c48-4b2e-9a15-d83b5c7f2046 end"
+
+** The do-block
+A coroutine body awaits the escape.
+#+transclude: [[file:src/examples/callcc_coroutine.cpp::0b8d5c2e-6f1a-4e0b-9d3c-5a7e2f4b1c90]]  :lines 2- :src cpp :end "0b8d5c2e-6f1a-4e0b-9d3c-5a7e2f4b1c90 end"
+
+** A coroutine as the continuation
+#+transclude: [[file:src/examples/callcc_coroutine.cpp::4c1e7a90-3b52-4d68-8f0e-a2d9c6b31e57]]  :lines 2- :src cpp :end "4c1e7a90-3b52-4d68-8f0e-a2d9c6b31e57 end"
+
 
 # Local Variables:
 # org-html-htmlize-output-type: css

@@ -28,6 +28,11 @@ directly — that is the canonical P2300 implementation, not a workaround.
   An escape drains what is running and connects `rest(k, x)` into the same storage.
   The next shot is started from inside the completion of the one it replaces.
   All re-entry state is in the operation state: no `thread_local`, and nothing else outside what the sender model can see.
+- **The escape factory `k`** — `k(x)` escapes on the stopped channel, and `k.when(cond, x)` does so conditionally.
+  `k.value(x)` escapes and also completes its own receiver with `x`, so it can be a `when_all` child; it needs a copyable `ValueType`.
+  `smd::escape_fn<V>` names the factory's type, for a lambda parameter or a coroutine parameter.
+- **`call_cc_void(f)` and `call_cc_from(f)`** — conveniences over the one-shot form: no value, and `ValueType` deduced from an `escape_fn<V>` parameter.
+- **Coroutines** — an escape can be awaited in an `ex::task`, and a task can be the body or the `rest`.
 - **`cont.test.hpp`** — Haskell's `ContT` transcribed over senders, as a test oracle.
   It is not in the interface header set and is not installed.
 - **`smd::callcc_detail::`** — ADL-isolated home for all custom senders,
