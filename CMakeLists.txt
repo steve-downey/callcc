@@ -31,7 +31,12 @@ set(CMAKE_VERIFY_INTERFACE_HEADER_SETS ON)
 # not modify or upstream it). Build it from source as a nested project rather
 # than resolving an external package, so no network/lockfile fetch is needed.
 # Consume it headers-only: modules off, and its own tests/examples disabled.
-set(BEMAN_USE_MODULES OFF CACHE BOOL "callcc consumes beman.execution as headers" FORCE)
+set(BEMAN_USE_MODULES
+    OFF
+    CACHE BOOL
+    "callcc consumes beman.execution as headers"
+    FORCE
+)
 set(BEMAN_EXECUTION_ENABLE_TESTING OFF CACHE BOOL "" FORCE)
 set(BEMAN_EXECUTION_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 add_subdirectory(vendored/beman.execution)
@@ -55,7 +60,12 @@ endif()
 add_subdirectory(src)
 
 include(infra/cmake/beman-install-library.cmake)
-beman_install_library(callcc.callcc TARGETS callcc.callcc NAMESPACE smd::)
+beman_install_library(
+    callcc.callcc
+    TARGETS callcc.callcc
+    NAMESPACE smd::
+    DEPENDENCIES beman.execution
+)
 
 # Coverage
 configure_file("cmake/gcovr.cfg.in" gcovr.cfg @ONLY)

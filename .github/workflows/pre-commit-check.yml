@@ -18,4 +18,4 @@ jobs:
       checks: write
       issues: write
       pull-requests: write
-    uses: bemanproject/infra-workflows/.github/workflows/reusable-beman-pre-commit.yml@4d946e210ce2ee68ccd8607c8acccacf171830c5 # ratchet:bemanproject/infra-workflows/.github/workflows/reusable-beman-pre-commit.yml@1.7.1
+    uses: bemanproject/infra-workflows/.github/workflows/reusable-beman-pre-commit.yml@42f9e3116a04fd5a2fcefaccb5a3cefecd20ea75 # ratchet:bemanproject/infra-workflows/.github/workflows/reusable-beman-pre-commit.yml@1.7.6

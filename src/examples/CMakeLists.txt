@@ -7,6 +7,8 @@ foreach(
     callcc_exception
     callcc_deep_escape
     callcc_reentry
+    callcc_when_all
+    callcc_void_escape
 )
     add_executable(${_callcc_example})
     target_sources(${_callcc_example} PRIVATE ${_callcc_example}.cpp)

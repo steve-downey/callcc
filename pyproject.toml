@@ -5,16 +5,16 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
-    "copier>=9.15.0",
+    "copier>=9.17.1",
 ]
 
 [dependency-groups]
 dev = [
-  "clang-format==22.1.5",
-  "cmake==4.3.2",
+  "clang-format==23.1.8",
+  "cmake==4.5.1",
   "gcovr>=8.6",
-  "mbake==1.4.6",
+  "mbake==1.5.0",
   "ninja>=1.13",
-  "pre-commit>=4.6.0",
+  "pre-commit>=4.6.2",
   "shellcheck-py>=0.11.0.1"
 ]

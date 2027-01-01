@@ -144,7 +144,9 @@ The scheduler comes from the environment and the hop is a `continues_on`, so not
   It cannot change where the escape goes or what it carries.
   In Haskell `escape v` has every result type, so it fits either arm of a conditional.
   Here a bare `escape(v)` has no value completion at all, so it is not a valid `when_all` child (beman's `when_all` requires each child to have exactly one value completion) and cannot be one of two `let_value` return types.
-  Use `escape.when(cond, v)` for those.
+  Use `escape.when(cond, v)` for a conditional.
+  As a `when_all` child, use `escape.value(v)`: it advertises `set_value_t(ValueType)` and completes its own receiver with `v` while still triggering the escape (see `callcc_when_all.cpp`).
+  The work after an `escape.value(v)` therefore carries on until it observes the stop request, where the work after `escape(v)` is abandoned at once.
 - **Synchronous shots nest on the stack.**
   The next shot is started from inside the completion of the one it replaces, and all of the block's state is in its operation state.
   A `rest` that completes inside its own `start()` therefore starts its successor further down the same stack.
@@ -153,18 +155,28 @@ The scheduler comes from the environment and the hop is a `continues_on`, so not
   Once the outer receiver's stop token has been triggered, an escape in the two-argument form completes the block with `set_stopped` and does not start `rest` again.
   An error or a stopped completion from `body` also bypasses `rest`, as with `let_value`.
 - **`ValueType` is explicit** (`call_cc<int>(...)`): the escape factory's
-  signature must be known before `f` runs.
+  signature must be known before `f` runs — the factory type depends on
+  `ValueType`, and `f` receives the factory, so the type cannot be deduced from
+  how `f` uses the factory. Two convenience forms reduce the ergonomic burden:
+  - `call_cc_void(f)` — for early exit with no return value (`monostate`).
+  - `call_cc_from(f)` — deduces `ValueType` from a typed parameter:
+    `call_cc_from([](smd::escape_fn<int> escape) { ... })`. Only works for
+    non-generic lambdas.
 - **Cancellation is cooperative.** Abandoned work is asked to stop via stop
   tokens; inner work that ignores its stop token is not forcibly interrupted —
-  the block waits for it to finish.
-- The escaped value type and the inner sender's normal value completion must be
-  consistent for single-value consumers (e.g. `sync_wait`) to accept the block.
+  the block waits for it to finish. This matches P2300's design philosophy:
+  `when_all`'s internal cancellation has the same property.
+- **Value type consistency.** The escaped value type and the inner sender's
+  normal value completion must be consistent for single-value consumers (e.g.
+  `sync_wait`) to accept the block. Ensure both paths produce the same type,
+  or use different completion channels (see `callcc_exception.cpp`, where the
+  escape fires from `let_error` and the normal path flows through `set_value`).
 
 ## Examples
 
-Four runnable demonstrations live in [`src/examples/`](./src/examples), each a
-classic use of callCC. Build them with `make TOOLCHAIN=gcc-16` (or your
-toolchain of choice) and run the binaries from the build tree.
+Six runnable demonstrations live in [`src/examples/`](./src/examples). Build
+them with `make TOOLCHAIN=gcc-16` (or your toolchain of choice) and run the
+binaries from the build tree.
 
 - **`callcc_early_return.cpp` — early return.** Reaches the escape half-way
   through a pipeline and jumps straight out; the trailing stages never run. A
@@ -179,6 +191,11 @@ toolchain of choice) and run the binaries from the build tree.
 - **`callcc_reentry.cpp` — re-entering the continuation.**
   A counting loop written as a jump back into the continuation, and a retry whose failure handler jumps back with the next attempt number.
   Both use `call_cc<int>(body, rest)`.
+- **`callcc_when_all.cpp` — value-channel escape in `when_all`.** Uses
+  `escape.value(v)` as a `when_all` child, demonstrating the value-channel
+  escape that satisfies `when_all`'s completion-signature constraint.
+- **`callcc_void_escape.cpp` — void escape with `call_cc_void`.** Early exit
+  carrying no value (`std::monostate`), using the `call_cc_void` convenience.
 
 ## Project scaffolding
 
