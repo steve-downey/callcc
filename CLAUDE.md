@@ -52,6 +52,8 @@ Key design properties of the implementation:
 - **Scheduler affinity:** both senders have an `affine()` member, which `ex::affine` finds, and it affines every shot.
   The escape senders have none, on purpose, so that under `affine` every re-entry goes through the start scheduler.
 - **Hardened precondition:** starting an escape after its block has completed is checked in every build, through `SMD_CALLCC_HARDENED_PRECONDITION`.
+  It is a `contract_assert` in C++26 where the compiler has contracts, and `std::terminate` otherwise or where `SMD_CALLCC_NO_CONTRACTS` is defined.
+  The default build is gnu++23, so only `make TOOLCHAIN=gcc-16-contracts` compiles the contract form.
 
 ## Layout
 

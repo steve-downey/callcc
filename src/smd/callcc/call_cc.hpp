@@ -54,7 +54,15 @@
 // A hardened precondition is checked in every build. Where the implementation
 // has C++26 contracts it is a contract assertion, and the build chooses how a
 // violation is handled. Elsewhere a violation calls std::terminate.
-#if defined(__cpp_contracts) && __cpp_contracts >= 202502L
+//
+// The feature-test macro is not enough on its own. gcc 16 defines it in C++23
+// mode under -fcontracts, where contract_assert is not a keyword, so the
+// language version is tested too. gcc 16 in C++26 mode compiles a contract
+// assertion with or without -fcontracts, and links the default violation
+// handler only with it. A build that cannot pass -fcontracts to the link
+// defines SMD_CALLCC_NO_CONTRACTS, and gets the std::terminate form.
+#if !defined(SMD_CALLCC_NO_CONTRACTS) && defined(__cpp_contracts) &&           \
+    __cpp_contracts >= 202502L && __cplusplus > 202302L
 #define SMD_CALLCC_HARDENED_PRECONDITION(cond) contract_assert(cond)
 #else
 #define SMD_CALLCC_HARDENED_PRECONDITION(cond)                                 \
