@@ -91,5 +91,5 @@ repo root for tooling.
   before committing rather than formatting by hand.
 - The `infra/` directory is vendored from the Beman Project via `git subtree`
   (Apache-2.0); avoid editing it directly.
-- `call_cc_test` opts into the `mold`/`lld` linker when available — completion-
+- `call_cc_test` prefers LLD when the compiler can use it — completion-
   signature template expansion produces large symbol tables.
