@@ -94,15 +94,15 @@ jobs:
         shell: bash
         run: |
           sudo apt update
-          sudo apt -y install build-essential gcc-14 g++-14 ccache jq
-          sudo update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-14 100 \
-            --slave /usr/bin/g++ g++ /usr/bin/g++-14 \
-            --slave /usr/bin/gcov gcov /usr/bin/gcov-14
-          sudo update-alternatives --install /usr/bin/cc cc /usr/bin/gcc-14  100
-          sudo update-alternatives --install /usr/bin/c++ c++ /usr/bin/g++-14 100
-          sudo update-alternatives --set gcc  /usr/bin/gcc-14
-          sudo update-alternatives --set cc  /usr/bin/gcc-14
-          sudo update-alternatives --set c++  /usr/bin/g++-14
+          sudo apt -y install build-essential gcc-15 g++-15 ccache jq
+          sudo update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-15 100 \
+            --slave /usr/bin/g++ g++ /usr/bin/g++-15 \
+            --slave /usr/bin/gcov gcov /usr/bin/gcov-15
+          sudo update-alternatives --install /usr/bin/cc cc /usr/bin/gcc-15  100
+          sudo update-alternatives --install /usr/bin/c++ c++ /usr/bin/g++-15 100
+          sudo update-alternatives --set gcc  /usr/bin/gcc-15
+          sudo update-alternatives --set cc  /usr/bin/gcc-15
+          sudo update-alternatives --set c++  /usr/bin/g++-15
 
       - name: Autobuild
         uses: github/codeql-action/autobuild@915412ff23e8b7659517e607487dbeae018f2934 # ratchet:github/codeql-action/autobuild@v4
