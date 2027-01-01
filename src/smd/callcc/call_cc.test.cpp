@@ -840,7 +840,7 @@ TEST_CASE("affine: a one-shot block completes where it was started",
                    .value();
 
     std::thread::id affine;
-    auto [b] = ex::sync_wait(block() | ex::affine() | ex::then([&](int v) {
+    auto [b] = ex::sync_wait(block() | ex::affine | ex::then([&](int v) {
                                  affine = std::this_thread::get_id();
                                  return v;
                              }))
@@ -890,12 +890,11 @@ TEST_CASE("affine: every shot of a re-entrant block starts where the block "
 
     std::vector<std::thread::id> affine;
     std::thread::id affine_end;
-    auto [b] =
-        ex::sync_wait(block(affine) | ex::affine() | ex::then([&](int v) {
-                          affine_end = std::this_thread::get_id();
-                          return v;
-                      }))
-            .value();
+    auto [b] = ex::sync_wait(block(affine) | ex::affine | ex::then([&](int v) {
+                                 affine_end = std::this_thread::get_id();
+                                 return v;
+                             }))
+                   .value();
 
     loop.finish();
     worker.join();
@@ -924,7 +923,7 @@ TEST_CASE("affine: a long loop of escapes needs no hop in rest",
                                        return k.when(n < shots, n + 1) |
                                               ex::then([n] { return n; });
                                    }) |
-                ex::affine();
+                ex::affine;
     auto [r] = ex::sync_wait(std::move(work)).value();
     REQUIRE(r == shots);
 }
@@ -987,8 +986,8 @@ TEST_CASE("affine: affining a block twice is affining it once",
     static_assert(std::same_as<decltype(reentrant.affine()),
                                decltype(reentrant.affine().affine())>);
 
-    auto [r] = ex::sync_wait(std::move(reentrant) | ex::affine() | ex::affine())
-                   .value();
+    auto [r] =
+        ex::sync_wait(std::move(reentrant) | ex::affine | ex::affine).value();
     REQUIRE(r == 1);
 }
 
@@ -1270,7 +1269,7 @@ TEST_CASE("affine: an error from another thread is delivered where the block "
         std::thread::id where;
         auto work =
             smd::call_cc<int>([&](auto /*k*/) { return fails_on_worker(); }) |
-            ex::affine() | ex::upon_error([&](auto /*err*/) {
+            ex::affine | ex::upon_error([&](auto /*err*/) {
                 where = std::this_thread::get_id();
                 return -1;
             });
@@ -1290,7 +1289,7 @@ TEST_CASE("affine: an error from another thread is delivered where the block "
                     rest_ran = true;
                     return ex::just(x);
                 }) |
-            ex::affine() | ex::upon_error([&](auto /*err*/) {
+            ex::affine | ex::upon_error([&](auto /*err*/) {
                 where = std::this_thread::get_id();
                 return -1;
             });
@@ -1306,7 +1305,7 @@ TEST_CASE("affine: an error from another thread is delivered where the block "
                                           return fails_on_worker() |
                                                  ex::then([] { return 0; });
                                       }) |
-                    ex::affine() | ex::upon_error([&](auto /*err*/) {
+                    ex::affine | ex::upon_error([&](auto /*err*/) {
                         where = std::this_thread::get_id();
                         return -1;
                     });
@@ -1332,7 +1331,7 @@ TEST_CASE("affine: an outer stop request still ends the block between shots",
                                       return k.when(true, n + 1) |
                                              ex::then([] { return 0; });
                                   }) |
-                ex::affine();
+                ex::affine;
     auto stoppable = ex::write_env(
         std::move(work), ex::prop{ex::get_stop_token, outer.get_token()});
     REQUIRE_FALSE(ex::sync_wait(std::move(stoppable)).has_value());
@@ -1351,7 +1350,7 @@ TEST_CASE("affine: call_cc_void and k.value are affined like any block",
                         return ex::schedule(loop.get_scheduler()) |
                                ex::let_value([escape] { return escape(); });
                     }) |
-                    ex::affine() | ex::then([&](std::monostate) {
+                    ex::affine | ex::then([&](std::monostate) {
                         where = std::this_thread::get_id();
                     });
         REQUIRE(ex::sync_wait(std::move(work)).has_value());
@@ -1363,7 +1362,7 @@ TEST_CASE("affine: call_cc_void and k.value are affined like any block",
                         return ex::schedule(loop.get_scheduler()) |
                                ex::let_value([k] { return k.value(9); });
                     }) |
-                    ex::affine() | ex::then([&](int v) {
+                    ex::affine | ex::then([&](int v) {
                         where = std::this_thread::get_id();
                         return v;
                     });

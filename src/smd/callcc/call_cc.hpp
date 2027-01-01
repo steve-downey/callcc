@@ -454,7 +454,10 @@ struct call_cc_op_state {
 
     ~call_cc_op_state() {
         if (started) {
-            inner_storage.op.~InnerOpStateType();
+            // Qualified: the object is exactly an InnerOpStateType, which
+            // is the type that was constructed here. An operation state
+            // may have virtual functions and no virtual destructor.
+            inner_storage.op.InnerOpStateType::~InnerOpStateType();
         }
     }
 
@@ -762,10 +765,12 @@ struct reentrant_op_state final : escape_sink<ValueType> {
 
     void end_shot() noexcept {
         stop_callback.reset();
+        // Qualified destructor calls, for the reason given where the
+        // one-shot block destroys its inner operation.
         if (live == shot_kind::body) {
-            shot_storage.body.~BodyOpStateType();
+            shot_storage.body.BodyOpStateType::~BodyOpStateType();
         } else if (live == shot_kind::rest) {
-            shot_storage.rest.~RestOpStateType();
+            shot_storage.rest.RestOpStateType::~RestOpStateType();
         }
         live = shot_kind::none;
         stop_source.reset();
