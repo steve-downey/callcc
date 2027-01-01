@@ -14,6 +14,12 @@ if(CALLCC_ENABLE_TESTING)
         PRIVATE callcc.callcc Catch2::Catch2WithMain
     )
 
+    # The test file instantiates more sections than MSVC's default object
+    # format holds (C1128).
+    if(MSVC)
+        target_compile_options(call_cc_test PRIVATE /bigobj)
+    endif()
+
     # Completion-signature template expansion blows up symbol tables; use a
     # high-concurrency linker if one is available.
     if(NOT MSVC)
